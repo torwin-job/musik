@@ -228,25 +228,22 @@ func (s *Store) PositiveTasteSamples(limit int) ([]TasteSampleRow, error) {
 		}
 		return nil
 	}, `
+WITH liked AS (
+  SELECT DISTINCT impression_id
+  FROM listening_history
+  WHERE profile_id = ? AND action = 'like' AND impression_id IS NOT NULL
+)
 SELECT i.track_id,
        COALESCE(i.closed_at, i.played_at, i.queued_at),
-       CASE WHEN EXISTS(
-         SELECT 1 FROM listening_history h
-         WHERE h.profile_id=i.profile_id AND h.impression_id=i.impression_id AND h.action='like'
-       ) THEN 2.0 ELSE 1.0 END
+       CASE WHEN liked.impression_id IS NOT NULL THEN 2.0 ELSE 1.0 END
 FROM recommendation_impressions i
-WHERE i.profile_id = ? AND i.legacy=0
+LEFT JOIN liked ON liked.impression_id = i.impression_id
+WHERE i.profile_id = ? AND i.legacy = 0
   AND i.source NOT IN ('manual', 'legacy')
   AND COALESCE(i.mode, '') != 'share'
-  AND (
-    i.outcome='finished'
-    OR EXISTS (
-      SELECT 1 FROM listening_history h
-      WHERE h.profile_id=i.profile_id AND h.impression_id=i.impression_id AND h.action='like'
-    )
-  )
+  AND (i.outcome = 'finished' OR liked.impression_id IS NOT NULL)
 ORDER BY COALESCE(i.closed_at, i.played_at, i.queued_at) DESC
-LIMIT ?`, s.ProfileID, limit)
+LIMIT ?`, s.ProfileID, s.ProfileID, limit)
 }
 
 func (s *Store) TopClusters(limit int) ([]ClusterCount, error) {

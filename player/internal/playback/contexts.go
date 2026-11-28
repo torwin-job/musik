@@ -146,10 +146,17 @@ func (e *Engine) excludeRuleTargets(sess *Session) {
 }
 
 func (e *Engine) learnActiveContexts(sess *Session, vector []float32, weight float64) {
+	if sess == nil {
+		return
+	}
+	e.learnContextIDs(sess.ActiveContextIDs, vector, weight)
+}
+
+func (e *Engine) learnContextIDs(ids []string, vector []float32, weight float64) {
 	if weight <= 0 || len(vector) == 0 {
 		return
 	}
-	for _, id := range sess.ActiveContextIDs {
+	for _, id := range ids {
 		ctx, err := e.Store.GetTasteContext(id)
 		if err != nil || ctx == nil || !ctx.LearningEnabled {
 			continue

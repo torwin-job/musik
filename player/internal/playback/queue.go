@@ -319,7 +319,11 @@ func (e *Engine) dropBlockedFixedLocked(sess *Session, eval *rules.Evaluator) {
 
 func (e *Engine) RefreshQueue(sess *Session, currentID int64, reason string) {
 	started := time.Now()
-	defer func() { e.observe("queue_build", time.Since(started)) }()
+	defer func() {
+		d := time.Since(started)
+		e.observe("queue_build", d)
+		log.Printf("playback queue reason=%s current=%d ms=%d", reason, currentID, d.Milliseconds())
+	}()
 	previous := append([]queue.Item(nil), sess.Queue...)
 	e.excludeRuleTargets(sess)
 	size := e.Cfg.QueueSize

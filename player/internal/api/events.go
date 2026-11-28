@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
+	"time"
 
 	"github.com/torwin-job/musik/player/internal/playback"
 )
@@ -13,13 +15,20 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad_json", "bad json")
 		return
 	}
+	log.Printf("playback http begin type=%s track=%d reason=%s", ev.Type, ev.TrackID, ev.Reason)
 	sess := s.requireSession(w, r, ev.SessionID)
 	if sess == nil {
+		log.Printf("playback http no-session type=%s track=%d", ev.Type, ev.TrackID)
 		return
 	}
+	waited := time.Now()
 	sess.Lock()
+	lockMs := time.Since(waited).Milliseconds()
 	defer sess.Unlock()
+	started := time.Now()
 	res := s.Play.ApplyEvent(sess, ev)
+	log.Printf("playback http type=%s track=%d reason=%s lock_ms=%d apply_ms=%d next=%d ignored=%t err=%q",
+		ev.Type, ev.TrackID, ev.Reason, lockMs, time.Since(started).Milliseconds(), res.NextID, res.Ignored, res.Error)
 	if res.Error != "" {
 		status := http.StatusInternalServerError
 		code := "event"

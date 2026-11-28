@@ -2,6 +2,7 @@ package playback
 
 import (
 	"encoding/json"
+	"log"
 	"strconv"
 	"sync"
 	"time"
@@ -166,6 +167,10 @@ func (e *Engine) persistLocked(sess *Session) {
 	if sess == nil || sess.ephemeral {
 		return
 	}
+	started := time.Now()
+	defer func() {
+		log.Printf("playback persist session=%s mode=%s ms=%d", sess.ID, sess.Mode, time.Since(started).Milliseconds())
+	}()
 	id := sess.ID
 	mode := sess.Mode
 	current := sess.Current

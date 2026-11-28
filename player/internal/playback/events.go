@@ -3,6 +3,7 @@ package playback
 import (
 	"database/sql"
 	"errors"
+	"log"
 	"time"
 
 	"github.com/torwin-job/musik/player/internal/db"
@@ -154,8 +155,11 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 		} else if (ev.Type == "skip" || reason == "skipped") && ratio < 0.3 {
 			outcome = "early_skip"
 		}
+		lifeStarted := time.Now()
 		lifecycle, err := apply(outcome, ratio)
+		lifeMs := time.Since(lifeStarted).Milliseconds()
 		if err != nil {
+			log.Printf("playback close type=%s track=%d outcome=%s life_ms=%d err=%q", ev.Type, ev.TrackID, outcome, lifeMs, err.Error())
 			return EventResult{Error: err.Error()}
 		}
 		if !lifecycle.Inserted {
@@ -217,11 +221,27 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 		}
 		e.ObserveExploreOutcome(source, outcome, true)
 		e.ExcludeTrack(sess, ev.TrackID)
+		advanceStarted := time.Now()
 		nextID := e.Advance(sess)
+		advanceMs := time.Since(advanceStarted).Milliseconds()
+		// The phone waits on this response. Centroid rebuild used to run here
+		// and held the session for tens of seconds, so track_end timed out.
+		// Memory taste is already updated; the database write can follow.
 		if len(finishedVec) > 0 {
-			e.PersistTaste(finishedVec, signed, e.Cfg.TasteAlpha)
-			e.learnActiveContexts(sess, finishedVec, 1)
+			vec := append([]float32(nil), finishedVec...)
+			ids := append([]string(nil), sess.ActiveContextIDs...)
+			signedCopy := signed
+			alpha := e.Cfg.TasteAlpha
+			trackID := ev.TrackID
+			e.enqueue(func() {
+				started := time.Now()
+				e.PersistTaste(vec, signedCopy, alpha)
+				e.learnContextIDs(ids, vec, 1)
+				log.Printf("playback taste track=%d ms=%d", trackID, time.Since(started).Milliseconds())
+			})
 		}
+		log.Printf("playback close type=%s track=%d outcome=%s life_ms=%d advance_ms=%d taste_ms=0 next=%d",
+			ev.Type, ev.TrackID, outcome, lifeMs, advanceMs, nextID)
 		return EventResult{
 			OK: true, IsEnd: true, SignedWeight: signed,
 			NextID: nextID, Ended: nextID == 0,

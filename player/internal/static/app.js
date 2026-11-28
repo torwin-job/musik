@@ -1172,6 +1172,7 @@ function renderNow(track, { autoplay = true, startAt = 0, listened = 0, announce
     audio.dataset.gen = String(gen);
     // Only a track meant to play moves on by itself when it fails (see "error").
     audio.dataset.autoplay = autoplay ? "1" : "";
+    audio.dataset.cueAt = String(Date.now());
     audio.src = url;
     const at = Math.max(0, Number(startAt) || 0);
     if (at > 0) {
@@ -1560,7 +1561,23 @@ async function postEvent(type, extra = {}) {
     listened_sec: listenedAccum,
     ...extra,
   };
-  const data = await api("/api/events", { method: "POST", body: JSON.stringify(body) });
+  const startedAt = performance.now();
+  let data;
+  try {
+    data = await api("/api/events", { method: "POST", body: JSON.stringify(body) });
+  } catch (error) {
+    const ms = Math.round(performance.now() - startedAt);
+    const line = `${type} ${ms} мс: ${error.message || error}`;
+    console.warn("playback", line);
+    toast(line);
+    throw error;
+  }
+  const spent = Math.round(performance.now() - startedAt);
+  if (spent >= 800) {
+    const line = `${type} ${spent} мс`;
+    console.warn("playback", line);
+    toast(line);
+  }
   if (data.session_id) setSession(data.session_id);
   if (data.maturity) renderMaturity(data.maturity);
   if (data.name) $("mode-label").textContent = data.name;
@@ -5407,7 +5424,9 @@ function wireAudio() {
       toast("Не получается воспроизвести треки подряд");
       return;
     }
-    toast(`Не удалось воспроизвести «${current.title || "трек"}», дальше`);
+    const cueAt = Number(audio.dataset.cueAt || 0);
+    const waited = cueAt ? Math.round((Date.now() - cueAt) / 1000) : 0;
+    toast(`Не удалось воспроизвести «${current.title || "трек"}» за ${waited} с, дальше`);
     postEvent("track_end", {
       reason: "unplayable",
       track_id: id,
