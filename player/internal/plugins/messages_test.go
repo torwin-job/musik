@@ -165,3 +165,34 @@ func TestRedact(t *testing.T) {
 		t.Fatalf("empty secret = %q", got)
 	}
 }
+
+func TestParseResultCatalog(t *testing.T) {
+	result, err := ParseResult(mustObject(t, `{
+		"type":"result","protocol":"1","id":"job-1",
+		"result":{
+			"paths":["imports/example/01.mp3"],
+			"tracks":[{
+				"path":"imports/example/01.mp3",
+				"title":"Song",
+				"artist":"Artist",
+				"album":"Album",
+				"album_artist":"Artist",
+				"track_number":1,
+				"year":2020,
+				"genres":["pop"],
+				"lyrics":"line one\nline two",
+				"cover":"imports/example/cover.jpg"
+			}],
+			"albums":[{"title":"Album","artist":"Artist","year":2020,"cover":"imports/example/cover.jpg"}]
+		}
+	}`))
+	if err != nil || len(result.Tracks) != 1 || result.Tracks[0].Lyrics != "line one\nline two" || result.Albums[0].Cover != "imports/example/cover.jpg" {
+		t.Fatalf("catalog = %#v, %v", result, err)
+	}
+	if _, err := ParseResult(mustObject(t, `{
+		"type":"result","protocol":"1","id":"job-1",
+		"result":{"paths":["imports/example/01.mp3"],"tracks":[{"path":"imports/other/01.mp3","title":"Song"}]}
+	}`)); err == nil {
+		t.Fatal("track outside paths was accepted")
+	}
+}

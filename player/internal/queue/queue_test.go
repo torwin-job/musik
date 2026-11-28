@@ -85,6 +85,36 @@ func TestBuildHonorsExcludeAndTransitions(t *testing.T) {
 	}
 }
 
+func TestBuildHonorsAllowlist(t *testing.T) {
+	b := testBuilder(t)
+	allow := map[int64]bool{4: true, 5: true, 10: true}
+	items := b.BuildCore(CoreOpts{
+		CurrentID: 4, Taste: []float32{1, 0},
+		Exclude: map[int64]bool{4: true},
+		Allow:   allow,
+		Size:    6,
+	})
+	if len(items) == 0 {
+		t.Fatal("expected items inside the allow fence")
+	}
+	for _, item := range items {
+		if !allow[item.TrackID] || item.TrackID == 4 {
+			t.Fatalf("track %d left the allow fence", item.TrackID)
+		}
+	}
+	open := b.BuildCore(CoreOpts{CurrentID: 1, Taste: []float32{1, 0}, Exclude: map[int64]bool{1: true}, Size: 6})
+	outside := false
+	for _, item := range open {
+		if !allow[item.TrackID] {
+			outside = true
+			break
+		}
+	}
+	if !outside {
+		t.Fatal("queue without allow should still reach tracks outside a sample fence")
+	}
+}
+
 func TestPickRandomSkipsExcluded(t *testing.T) {
 	b := testBuilder(t)
 	exclude := map[int64]bool{}

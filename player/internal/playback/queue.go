@@ -36,6 +36,17 @@ func (e *Engine) SeedRadioExclude(sess *Session) {
 }
 
 func (e *Engine) PickStart(sess *Session, seed *int64) int64 {
+	if sess != nil && sess.Allow != nil {
+		if seed != nil && sess.Allow[*seed] {
+			if _, ok := e.Idx.RowOf(*seed); ok && !sess.Exclude[*seed] {
+				return *seed
+			}
+		}
+		if id := e.pickInsideAllow(sess, false); id != 0 {
+			return id
+		}
+		return e.pickInsideAllow(sess, true)
+	}
 	var startID int64
 	if seed != nil {
 		startID = *seed
@@ -54,6 +65,9 @@ func (e *Engine) PickStart(sess *Session, seed *int64) int64 {
 // it drops the soft exclude, keeps hard rule blocks, and logs that choice.
 // It returns 0 when nothing playable remains, which stops the radio.
 func (e *Engine) pickRandomOrRelax(sess *Session) int64 {
+	if sess != nil && sess.Allow != nil {
+		return e.pickInsideAllow(sess, true)
+	}
 	if sess.Exclude == nil {
 		sess.Exclude = map[int64]bool{}
 	}
@@ -73,6 +87,28 @@ func (e *Engine) pickRandomOrRelax(sess *Session) int64 {
 			sess.ID, sess.Mode)
 	}
 	return id
+}
+
+// pickInsideAllow stays inside the zone fence. When every allowed track is
+// excluded and relax is set, the soft exclude inside the fence is dropped
+// and a track from the fence is picked again. Nothing outside Allow is chosen.
+func (e *Engine) pickInsideAllow(sess *Session, relax bool) int64 {
+	if sess.Exclude == nil {
+		sess.Exclude = map[int64]bool{}
+	}
+	if id := e.Builder.PickRandomIn(sess.Exclude, sess.Allow); id != 0 {
+		return id
+	}
+	if !relax {
+		return 0
+	}
+	log.Printf("radio: allow fence exhausted session=%s allowed=%d excluded=%d; relaxing exclude inside fence",
+		sess.ID, len(sess.Allow), len(sess.Exclude))
+	for id := range sess.Allow {
+		delete(sess.Exclude, id)
+	}
+	e.excludeRuleTargets(sess)
+	return e.Builder.PickRandomIn(sess.Exclude, sess.Allow)
 }
 
 func (e *Engine) pickTasteStart(sess *Session) int64 {
@@ -303,7 +339,7 @@ func (e *Engine) RefreshQueue(sess *Session, currentID int64, reason string) {
 		CurrentID: currentID, Taste: tasteVec,
 		Session: sess.TasteState.Positive.Vector, Daypart: e.daypartVector(dp),
 		Centroids: e.centroidsForQueue(sess, tasteVec), Contexts: e.contextBlends(sess.ActiveContextIDs),
-		Exclude: sess.Exclude, Rules: e.sessionRules(sess),
+		Exclude: sess.Exclude, Allow: sess.Allow, Rules: e.sessionRules(sess),
 		Transitions: e.transitionsFrom(currentID),
 		Profile:     queue.TransitionProfile(sess.TransitionProfile),
 		Size:        size, Model: &model,

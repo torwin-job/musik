@@ -1,0 +1,10 @@
+{
+  "type": "result",
+  "protocol": "1",
+  "id": "job-1",
+  "result": {
+    "op": "status",
+    "connected": false,
+    "methods": ["device", "secret"]
+  }
+}

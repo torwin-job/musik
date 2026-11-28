@@ -29,6 +29,7 @@ var (
 	ErrPluginJobNotCancellable = errors.New("plugin job is not running")
 	ErrPluginQueryInvalid      = errors.New("query is invalid")
 	ErrPluginLimitInvalid      = errors.New("limit is invalid")
+	ErrPluginAuthInvalid       = errors.New("auth input is invalid")
 )
 
 // PluginInfo is one executable the admin API may offer.
@@ -72,7 +73,7 @@ type PluginHost struct {
 	registry      *plugins.Registry
 	runs          map[int64]*pluginRun
 	dropped       map[int64]struct{}
-	catalogRescan func() (int64, error)
+	catalogRescan func(catalog map[string]any) (int64, error)
 }
 
 func newPluginHost(cfg config.Config, store *db.Store) *PluginHost {
@@ -82,6 +83,7 @@ func newPluginHost(cfg config.Config, store *db.Store) *PluginHost {
 			Concurrency:   cfg.PluginConcurrency,
 			Timeout:       cfg.PluginTimeout,
 			SearchTimeout: cfg.PluginSearchTimeout,
+			AuthTimeout:   cfg.PluginSearchTimeout,
 		}),
 		store:   store,
 		runs:    map[int64]*pluginRun{},
@@ -137,7 +139,7 @@ func (h *PluginHost) Catalog() PluginCatalog {
 
 // SetCatalogRescan queues the library full_rescan after a successful import.
 // The returned id is stored on the plugin job before its status becomes done.
-func (h *PluginHost) SetCatalogRescan(enqueue func() (int64, error)) {
+func (h *PluginHost) SetCatalogRescan(enqueue func(catalog map[string]any) (int64, error)) {
 	if h == nil {
 		return
 	}
@@ -326,7 +328,7 @@ func (h *PluginHost) execute(job db.PluginJob, plugin plugins.Plugin, url, libra
 		h.finishFailure(job.ID, plugin.ID, url, err)
 		return
 	}
-	payload, err := json.Marshal(map[string]any{"paths": result.Paths})
+	payload, err := json.Marshal(importResultPayload(result))
 	if err != nil {
 		h.finish(job.ID, plugin.ID, db.PluginJobError, "", plugins.CodeInternal, "plugin failed")
 		return
@@ -334,7 +336,7 @@ func (h *PluginHost) execute(job db.PluginJob, plugin plugins.Plugin, url, libra
 	// Paths are already inside the library. Queue the catalog job before the
 	// plugin row becomes done, so a status read never sees success without
 	// the rescan id when the enqueue succeeded.
-	downstream, enqErr := h.queueCatalogRescan()
+	downstream, enqErr := h.queueCatalogRescan(importCatalog(result))
 	if enqErr != nil {
 		log.Printf("plugin job #%d plugin=%s rescan: %v", job.ID, plugin.ID, enqErr)
 		h.finish(job.ID, plugin.ID, db.PluginJobDone, string(payload), "", "")
@@ -352,14 +354,39 @@ func (h *PluginHost) execute(job db.PluginJob, plugin plugins.Plugin, url, libra
 	log.Printf("plugin job #%d plugin=%s status=%s downstream=#%d", job.ID, plugin.ID, db.PluginJobDone, downstream)
 }
 
-func (h *PluginHost) queueCatalogRescan() (int64, error) {
+func importResultPayload(result plugins.ImportResult) map[string]any {
+	body := map[string]any{"paths": result.Paths}
+	if len(result.Tracks) > 0 {
+		body["tracks"] = result.Tracks
+	}
+	if len(result.Albums) > 0 {
+		body["albums"] = result.Albums
+	}
+	return body
+}
+
+func importCatalog(result plugins.ImportResult) map[string]any {
+	if len(result.Tracks) == 0 && len(result.Albums) == 0 {
+		return nil
+	}
+	body := map[string]any{}
+	if len(result.Tracks) > 0 {
+		body["tracks"] = result.Tracks
+	}
+	if len(result.Albums) > 0 {
+		body["albums"] = result.Albums
+	}
+	return body
+}
+
+func (h *PluginHost) queueCatalogRescan(catalog map[string]any) (int64, error) {
 	h.mu.Lock()
 	enqueue := h.catalogRescan
 	h.mu.Unlock()
 	if enqueue == nil {
 		return 0, errors.New("rescan enqueue unavailable")
 	}
-	id, err := enqueue()
+	id, err := enqueue(catalog)
 	if err != nil {
 		return 0, err
 	}
@@ -427,6 +454,15 @@ func (h *PluginHost) current(id int64) (db.PluginJob, error) {
 		return db.PluginJob{}, ErrPluginJobNotFound
 	}
 	return *job, nil
+}
+
+func canAuth(plugin plugins.Plugin) bool {
+	for _, capability := range plugin.Capabilities {
+		if capability == plugins.CapabilityAuth {
+			return true
+		}
+	}
+	return false
 }
 
 func canSearch(plugin plugins.Plugin) bool {

@@ -281,6 +281,14 @@ func (e *Engine) Start(mode string, seed *int64, contextIDs []string, radio ...R
 		if len(contextIDs) > 0 {
 			_ = e.SetSessionContexts(sess, contextIDs)
 		}
+		if len(opt.Allow) > 0 {
+			sess.Allow = map[int64]bool{}
+			for _, id := range opt.Allow {
+				if id > 0 {
+					sess.Allow[id] = true
+				}
+			}
+		}
 		e.SeedRadioExclude(sess)
 		e.attachAnchor(sess, seed, opt)
 	}

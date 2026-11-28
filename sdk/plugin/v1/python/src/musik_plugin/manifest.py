@@ -14,7 +14,6 @@ from musik_plugin.messages import Describe
 from musik_plugin.protocol import (
     CAPABILITY_RE,
     KNOWN_CAPABILITIES,
-    LIBRARY_IMPORT_URL,
     MAX_CAPABILITIES,
     MAX_DESCRIPTION_CHARS,
     MAX_EXECUTABLE_CHARS,
@@ -127,7 +126,7 @@ def compatible_capabilities(manifest: Manifest, describe: Describe) -> tuple[str
         for capability in manifest.capabilities
         if capability in advertised and capability in KNOWN_CAPABILITIES
     )
-    if LIBRARY_IMPORT_URL not in usable:
+    if not usable:
         raise ManifestError("plugin has no usable capabilities")
     return usable
 

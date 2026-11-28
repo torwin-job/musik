@@ -67,6 +67,16 @@ func AcceptImportPaths(library, destDir string, paths []string) ([]ResolvedPath,
 	return out, nil
 }
 
+// AcceptCatalogCovers checks cover images the catalog names.
+// An empty list is a catalog without artwork.
+func AcceptCatalogCovers(library, destDir string, covers []string) error {
+	if len(covers) == 0 {
+		return nil
+	}
+	_, err := AcceptImportPaths(library, destDir, covers)
+	return err
+}
+
 func underDest(destDir, rel string) bool {
 	return strings.HasPrefix(rel, destDir+"/")
 }

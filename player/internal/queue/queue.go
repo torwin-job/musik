@@ -59,6 +59,11 @@ func (b *Builder) RandomFloat64() float64 {
 // It returns 0 when the catalog is empty or every track is excluded.
 // Callers stop playback or explicitly relax the exclude; this function does not.
 func (b *Builder) PickRandom(exclude map[int64]bool) int64 {
+	return b.PickRandomIn(exclude, nil)
+}
+
+// PickRandomIn is PickRandom limited to allow when allow is non-nil.
+func (b *Builder) PickRandomIn(exclude, allow map[int64]bool) int64 {
 	n := b.Idx.Size()
 	if n == 0 {
 		return 0
@@ -66,9 +71,13 @@ func (b *Builder) PickRandom(exclude map[int64]bool) int64 {
 	allowed := make([]int64, 0, n)
 	for i := 0; i < n; i++ {
 		id := b.Idx.MetaAt(i).ID
-		if !exclude[id] {
-			allowed = append(allowed, id)
+		if exclude[id] {
+			continue
 		}
+		if allow != nil && !allow[id] {
+			continue
+		}
+		allowed = append(allowed, id)
 	}
 	if len(allowed) == 0 {
 		return 0

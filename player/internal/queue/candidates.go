@@ -46,15 +46,17 @@ type CandidateSims struct {
 }
 
 type CandidateOpts struct {
-	Taste       []float32
-	Current     []float32
-	Session     []float32
-	Daypart     []float32
-	Mood        []float32
-	Place       []float32
-	Activity    []float32
-	Centroids   [][]float32
-	Exclude     map[int64]bool
+	Taste     []float32
+	Current   []float32
+	Session   []float32
+	Daypart   []float32
+	Mood      []float32
+	Place     []float32
+	Activity  []float32
+	Centroids [][]float32
+	Exclude   map[int64]bool
+	// Allow, when non-nil, is a hard fence: only these track ids may be candidates.
+	Allow       map[int64]bool
 	Rules       *rules.Evaluator
 	Now         time.Time
 	Pool        int
@@ -119,6 +121,9 @@ func CollectCandidates(idx *index.Index, currentID int64, opts CandidateOpts) []
 	allow := func(row int) bool {
 		meta := idx.MetaAt(row)
 		if meta.ID == currentID || opts.Exclude[meta.ID] {
+			return false
+		}
+		if opts.Allow != nil && !opts.Allow[meta.ID] {
 			return false
 		}
 		if md5Cur != "" && meta.FileMD5 == md5Cur {

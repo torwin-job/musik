@@ -13,31 +13,48 @@ import (
 )
 
 const (
-	ProtocolVersion     = "1"
-	CapabilityImportURL = "library.import_url"
-	CapabilitySearch    = "library.search"
-	DefaultSearchLimit  = 8
-	MinSearchLimit      = 1
-	MaxSearchLimit      = 20
-	maxLineBytes        = 1 << 20
-	maxManifestBytes    = 1 << 20
-	maxCapabilities     = 32
-	maxResultPaths      = 100
-	maxPathChars        = 1024
-	maxPluginIDChars    = 63
-	maxExecutableChars  = 4096
-	maxLibraryChars     = 4096
-	maxURLChars         = 4096
-	maxErrorMessage     = 500
-	maxProgressMessage  = 200
-	maxNameChars        = 120
-	maxVersionChars     = 64
-	maxDescriptionChars = 300
-	maxQueryChars       = 500
-	maxSearchItems      = 20
-	maxItemText         = 500
-	maxDuration         = 864000
-	redacted            = "[redacted]"
+	ProtocolVersion      = "1"
+	CapabilityImportURL  = "library.import_url"
+	CapabilitySearch     = "library.search"
+	CapabilityAuth       = "account.auth"
+	AuthOpStatus         = "status"
+	AuthOpStart          = "start"
+	AuthOpPoll           = "poll"
+	AuthOpSubmit         = "submit"
+	AuthOpLogout         = "logout"
+	AuthMethodDevice     = "device"
+	AuthMethodSecret     = "secret"
+	AuthStatusPending    = "pending"
+	AuthStatusAuthorized = "authorized"
+	AuthStatusError      = "error"
+	DefaultSearchLimit   = 8
+	MinSearchLimit       = 1
+	MaxSearchLimit       = 20
+	maxLineBytes         = 1 << 20
+	maxManifestBytes     = 1 << 20
+	maxCapabilities      = 32
+	maxResultPaths       = 100
+	maxCatalogName       = 500
+	maxLyricsChars       = 8000
+	maxGenres            = 8
+	maxPathChars         = 1024
+	maxPluginIDChars     = 63
+	maxExecutableChars   = 4096
+	maxLibraryChars      = 4096
+	maxURLChars          = 4096
+	maxErrorMessage      = 500
+	maxProgressMessage   = 200
+	maxNameChars         = 120
+	maxVersionChars      = 64
+	maxDescriptionChars  = 300
+	maxQueryChars        = 500
+	maxAuthCodeChars     = 64
+	maxAuthInterval      = 3600
+	maxAuthExpires       = 86400
+	maxSearchItems       = 20
+	maxItemText          = 500
+	maxDuration          = 864000
+	redacted             = "[redacted]"
 )
 
 var progressItemStatus = map[string]struct{}{
@@ -57,6 +74,7 @@ var (
 	dotSegmentPattern = regexp.MustCompile(`(^|/)\.\.?(?:/|$)`)
 	partSuffixPattern = regexp.MustCompile(`\.part$`)
 	libraryPattern    = regexp.MustCompile(libraryPathPattern())
+	httpsURLPattern   = regexp.MustCompile(`^https://\S+$`)
 
 	errLineTooLong  = errors.New("line is too long")
 	errPartialLine  = errors.New("line is incomplete")
@@ -168,6 +186,18 @@ func validText(s string, max int) bool {
 	}
 	for _, r := range s {
 		if r < 0x20 {
+			return false
+		}
+	}
+	return true
+}
+
+func validMultiline(s string, max int) bool {
+	if s == "" || runeCount(s) > max {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 && r != '\n' && r != '\r' && r != '\t' {
 			return false
 		}
 	}

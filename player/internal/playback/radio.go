@@ -48,6 +48,8 @@ type RadioStart struct {
 	Proximity string
 	Session   *Session
 	Station   string
+	// Allow is a hard pool for this radio session. Nil means the whole catalog.
+	Allow []int64
 }
 
 // StationName is the player label: "радио от: …" while the anchor is held,

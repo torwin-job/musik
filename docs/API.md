@@ -60,6 +60,7 @@ JSON, кроме стрима, обложек, фото и `POST /api/library/up
 | Метод | Путь | Что делает |
 |-------|------|------------|
 | GET | `/api/library` | плоский список. `?artist=` `?album=` `?limit=` (потолок 2000). У строки есть `plays`, `early_skips`, `last_played_at`. Сортировку «чаще / давно не играло / ни разу» делает интерфейс |
+| GET | `/api/library/map` | карта библиотеки профиля: `{ready, method, updated_at, total, genres, points, labels, transitions}`. `points` — `[track_id, x, y, genre, neighbour_ids…]`, `labels` — кластеры настроения, `transitions` — `[from_id, to_id, count]`. Пока воркер не посчитал UMAP, `ready` ложный |
 | GET | `/api/artists` | `{artists, count}`. `?limit=` до 500 |
 | GET | `/api/albums` | `{albums, count}`. `?limit=` до 500 |
 | GET | `/api/tracks/{id}` | трек и `passport`. Нет трека — `404` |
@@ -271,10 +272,15 @@ JSON, кроме стрима, обложек, фото и `POST /api/library/up
 | POST | `/api/library/rescan` | поставить `full_rescan`. В ответе одинаковые `id` и `job_id` |
 | GET | `/api/jobs` | список. `?status=` |
 | GET | `/api/jobs/{id}` | одно задание. Токен устройства может прочитать своё |
-| POST | `/api/jobs/{kind}` | `scan`, `embed`, `clusters`, `daily`, `album_tips`, `full_rescan`, `mix_pack`, `train_ranker`. Токен устройства может поставить только `mix_pack`. В ответе одинаковые `id` и `job_id` |
+| POST | `/api/jobs/{kind}` | `scan`, `embed`, `clusters`, `library_map`, `daily`, `album_tips`, `full_rescan`, `mix_pack`, `train_ranker`, `deezer`. `deezer` добирает обложки и тексты у уже отсканированных треков. Токен устройства может поставить только `mix_pack`. В ответе одинаковые `id` и `job_id` |
 | GET | `/api/plugins` | установленные плагины и manifest, оставленные неактивными. Пути executable в ответе нет |
 | POST | `/api/plugins/{id}/import` | `{url}` — задача `library.import_url`. URL хранится у задачи и не попадает в ответ, статус и логи. Успех ставит `full_rescan`; в ответе одинаковые `id` и `job_id`. Неверный URL — `400 invalid_url`, нет плагина — `404`, нет каталога библиотеки — `503 library_unavailable` |
 | POST | `/api/plugins/{id}/search` | `{query, limit?}` — синхронный `library.search`. `limit` от 1 до 20, по умолчанию 8. Ответ `{items}`: `title`, `artist`, `url`, `duration`. `url` — непрозрачный адрес для импорта. Запрос и адреса не попадают в логи и argv. Обрыв клиента шлёт `SIGTERM`. Таймаут короче скачивания. Не создаёт задачу и не ставит `full_rescan`. Нет плагина или нет `library.search` — `404`, плохой запрос — `400 invalid_query`, плохой `limit` — `400 invalid_limit`, таймаут — `504` |
+| GET | `/api/plugins/{id}/auth` | синхронный `account.auth` с `op=status`. Ответ: `connected`, `methods` (`device`, `secret`), по желанию `account`, `detail`, `warning`. Нет плагина или нет возможности — `404` |
+| POST | `/api/plugins/{id}/auth/start` | `op=start`. Ответ: `user_code`, `handle`, `verification_url` (`https`), `interval`, `expires_in` |
+| POST | `/api/plugins/{id}/auth/poll` | `{handle}` — `op=poll`. Ответ: `status` `pending`, `authorized` или `error` |
+| POST | `/api/plugins/{id}/auth/secret` | `{secret}` — `op=submit`. Секрет не пишется на диск и не попадает в логи. Ответ `{ok:true}` |
+| DELETE | `/api/plugins/{id}/auth` | `op=logout`. Ответ `{ok:true}` |
 | GET | `/api/plugin-jobs` | список задач плагинов. `?status=` и `?limit=` |
 | GET | `/api/plugin-jobs/{id}` | статус, последний progress (`pct`, `phase`, `message`, `items` по трекам: `title`, `status`, `pct`), result и `downstream_job_id` задания `full_rescan` после успешного импорта |
 | POST | `/api/plugin-jobs/{id}/cancel` | отмена `pending` или `running`. Уже завершённая задача — `409 not_cancellable` |

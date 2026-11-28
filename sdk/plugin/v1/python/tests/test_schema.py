@@ -10,8 +10,10 @@ import pytest
 
 from musik_plugin.errors import PluginError
 from musik_plugin.messages import (
+    bind_auth_request,
     bind_import_request,
     bind_search_request,
+    parse_auth_result,
     parse_describe,
     parse_error,
     parse_progress,
@@ -98,6 +100,8 @@ def test_unknown_properties_are_allowed() -> None:
         "importResult",
         "searchResult",
         "searchItem",
+        "authInput",
+        "authResult",
     ):
         assert messages["$defs"][key]["additionalProperties"] is True
     progress = messages["$defs"]["progress"]["properties"]["progress"]
@@ -162,6 +166,8 @@ def test_patterns_and_limits_match_the_helper() -> None:
         ("result.json", "messages.schema.json", parse_result),
         ("search-request.json", "messages.schema.json", parse_request),
         ("search-result.json", "messages.schema.json", parse_search_result),
+        ("auth-request.json", "messages.schema.json", parse_request),
+        ("auth-result.json", "messages.schema.json", parse_auth_result),
         ("error.json", "messages.schema.json", parse_error),
     ],
 )

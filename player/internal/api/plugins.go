@@ -85,8 +85,17 @@ func (s *Server) handlePluginSearch(w http.ResponseWriter, r *http.Request) {
 		if item.Artist != "" {
 			row["artist"] = item.Artist
 		}
+		if item.Album != "" {
+			row["album"] = item.Album
+		}
 		if item.Duration != nil {
 			row["duration"] = *item.Duration
+		}
+		if item.Cover != "" {
+			row["cover"] = item.Cover
+		}
+		if item.Kind != "" {
+			row["kind"] = item.Kind
 		}
 		out = append(out, row)
 	}

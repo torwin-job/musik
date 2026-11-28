@@ -437,6 +437,14 @@ components:
           type: integer
           minimum: 0
           description: Length in seconds, when the plugin knows it.
+        album:
+          type: string
+        kind:
+          type: string
+          enum: [track, album, artist, playlist]
+        cover:
+          type: string
+          description: Artwork address. The player shows it and does not fetch it during search.
     PluginSearchResult:
       type: object
       required:
@@ -521,8 +529,14 @@ components:
               type: array
               items:
                 type: string
-              description: Library-relative paths. The player checks they stay inside MUSIK_LIBRARY before queueing
-                full_rescan.
+            description: Library-relative paths. The player checks they stay inside MUSIK_LIBRARY before queueing
+              full_rescan.
+          tracks:
+            type: array
+            description: Optional track metadata, lyrics, and cover paths. Applied after the rescan.
+          albums:
+            type: array
+            description: Optional albums. A cover here fills tracks of that album that have none.
         downstream_job_id:
           type: integer
           nullable: true
@@ -614,6 +628,12 @@ paths:
       responses:
         '200':
           description: Track array
+  /api/library/map:
+    get:
+      summary: 2D library map (UMAP over CLAP) with mood labels
+      responses:
+        '200':
+          description: '{ready, method, updated_at, total, genres, points: [[track_id, x, y, genre, neighbour_ids...]], labels: [{id, name, color, x, y, track_ids}], transitions: [[from_id, to_id, count]] of this profile}'
   /api/library/upload:
     post:
       summary: Upload audio files into MUSIK_LIBRARY
@@ -725,6 +745,11 @@ paths:
                   - forgotten
                   description: forgotten anchors the station on tracks with high finishes and an old last
                     play.
+                allow_track_ids:
+                  type: array
+                  items:
+                    type: integer
+                  description: Hard pool for this radio session. Recommendations stay inside these tracks.
       responses:
         '200':
           description: session + current + queue
@@ -951,6 +976,138 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+
+  /api/plugins/{id}/auth:
+    get:
+      summary: Plugin account status
+      description: Admin only. Runs account.auth with op=status when the plugin advertises that capability. The host does not store credentials.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Account status. methods lists device, secret, or both.
+        '404':
+          description: Plugin missing or account.auth is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: The plugin failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '504':
+          description: The plugin timed out
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    delete:
+      summary: Log out of a plugin account
+      description: Admin only. Runs account.auth with op=logout. The plugin deletes its own session.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Logged out
+        '404':
+          description: Plugin missing or account.auth is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/plugins/{id}/auth/start:
+    post:
+      summary: Start plugin device login
+      description: Admin only. Runs account.auth with op=start. handle is an opaque continuation for poll.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Device challenge
+        '404':
+          description: Plugin missing or account.auth is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/plugins/{id}/auth/poll:
+    post:
+      summary: Poll plugin device login
+      description: Admin only. Runs account.auth with op=poll. The handle is not stored.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [handle]
+              properties:
+                handle:
+                  type: string
+                  minLength: 1
+                  maxLength: 4096
+      responses:
+        '200':
+          description: Poll result
+        '400':
+          description: handle is invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/plugins/{id}/auth/secret:
+    post:
+      summary: Submit a plugin credential
+      description: Admin only. Runs account.auth with op=submit. The secret is not written to disk, logs, or argv. The plugin stores it.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [secret]
+              properties:
+                secret:
+                  type: string
+                  minLength: 1
+                  maxLength: 4096
+      responses:
+        '200':
+          description: Credential accepted
+        '400':
+          description: secret is invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   /api/plugin-jobs:
     get:
       summary: List plugin jobs

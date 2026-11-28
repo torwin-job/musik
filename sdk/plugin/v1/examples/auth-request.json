@@ -1,0 +1,7 @@
+{
+  "type": "request",
+  "protocol": "1",
+  "id": "job-1",
+  "action": "account.auth",
+  "input": { "op": "status" }
+}

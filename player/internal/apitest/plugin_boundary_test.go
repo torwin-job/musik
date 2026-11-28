@@ -65,8 +65,11 @@ func TestPlayerAndPageStayFreeOfSiteDownloaders(t *testing.T) {
 		t.Fatal("plugin panel is missing from the page")
 	}
 	panel := string(page[start:end])
-	if !strings.Contains(panel, "library.search") || !strings.Contains(panel, "В библиотеку") {
-		t.Fatal("plugin panel does not render search and import from the protocol")
+	if !strings.Contains(panel, "library.search") || !strings.Contains(panel, "account.auth") || !strings.Contains(panel, "В библиотеку") {
+		t.Fatal("plugin panel does not render search, import, and auth from the protocol")
+	}
+	if strings.Contains(strings.ToLower(panel), "yandex") {
+		t.Fatal("plugin panel names a specific plugin")
 	}
 	if strings.Contains(panel, "href") || strings.Contains(panel, `createElement("a")`) {
 		t.Fatal("plugin panel opens an address as a link")

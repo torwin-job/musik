@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from musik.db.schema import connect, utcnow
@@ -60,6 +61,10 @@ def upsert_lyrics(
         )
 
 
+# A miss from both sources is not asked again until this expires. --force ignores it.
+MISS_RETRY_DAYS = 30
+
+
 def list_tracks_needing_lyrics(*, limit: int | None = None, force: bool = False) -> list[dict[str, Any]]:
     sql = """
         SELECT t.id, t.artist, t.title, t.album, t.duration
@@ -67,11 +72,33 @@ def list_tracks_needing_lyrics(*, limit: int | None = None, force: bool = False)
         LEFT JOIN lyrics l ON l.track_id = t.id
         WHERE t.is_active = 1 AND COALESCE(t.is_duplicate_of, 0) = 0
     """
+    params: dict[str, Any] = {}
     if not force:
-        sql += " AND (l.track_id IS NULL OR l.status IN ('pending', 'failed', 'missing'))"
+        # Old rows only record an LRCLIB miss. Those are still fetched once so
+        # lyrics.ovh gets a turn. After both sources miss, wait out the cooldown.
+        cutoff = (utcnow_dt() - timedelta(days=MISS_RETRY_DAYS)).isoformat()
+        params["cutoff"] = cutoff
+        sql += """
+          AND (
+            l.track_id IS NULL
+            OR l.status IN ('pending', 'failed')
+            OR (
+              l.status = 'missing' AND (
+                COALESCE(l.source, '') NOT LIKE '%lyrics.ovh%'
+                OR l.updated_at < :cutoff
+              )
+            )
+          )
+        """
     sql += " ORDER BY t.id"
     if limit is not None:
         sql += f" LIMIT {int(limit)}"
     with connect() as conn:
-        rows = conn.execute(sql).fetchall()
+        rows = conn.execute(sql, params).fetchall()
     return [dict(r) for r in rows]
+
+
+def utcnow_dt():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc)

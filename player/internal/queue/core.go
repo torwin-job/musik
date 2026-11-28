@@ -18,6 +18,7 @@ type CoreOpts struct {
 	Centroids         [][]float32
 	Contexts          []taste.ContextBlend
 	Exclude           map[int64]bool
+	Allow             map[int64]bool
 	Rules             *rules.Evaluator
 	Transitions       map[int64]float64
 	Profile           TransitionProfile
@@ -73,7 +74,7 @@ func (b *Builder) BuildCore(opts CoreOpts) []Item {
 	cands := CollectCandidates(b.Idx, opts.CurrentID, CandidateOpts{
 		Taste: opts.Taste, Current: currentVec, Session: opts.Session, Daypart: opts.Daypart,
 		Mood: mood, Place: place, Activity: activity, Centroids: opts.Centroids,
-		Exclude: opts.Exclude, Rules: opts.Rules, Now: opts.Now,
+		Exclude: opts.Exclude, Allow: opts.Allow, Rules: opts.Rules, Now: opts.Now,
 		Transitions: opts.Transitions, Negative: opts.Negative,
 	})
 

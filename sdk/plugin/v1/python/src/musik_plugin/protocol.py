@@ -21,7 +21,11 @@ from musik_plugin.errors import (
 PROTOCOL_VERSION = "1"
 LIBRARY_IMPORT_URL = "library.import_url"
 LIBRARY_SEARCH = "library.search"
-KNOWN_CAPABILITIES = frozenset({LIBRARY_IMPORT_URL, LIBRARY_SEARCH})
+ACCOUNT_AUTH = "account.auth"
+KNOWN_CAPABILITIES = frozenset({LIBRARY_IMPORT_URL, LIBRARY_SEARCH, ACCOUNT_AUTH})
+AUTH_OPS = frozenset({"status", "start", "poll", "submit", "logout"})
+AUTH_METHODS = frozenset({"device", "secret"})
+AUTH_STATUSES = frozenset({"pending", "authorized", "error"})
 
 MAX_LINE_BYTES = 1024 * 1024
 MAX_ID_LENGTH = 128
@@ -41,8 +45,15 @@ MAX_QUERY_CHARS = 500
 MAX_SEARCH_ITEMS = 20
 DEFAULT_SEARCH_LIMIT = 8
 MAX_SEARCH_LIMIT = 20
+MAX_AUTH_CODE_CHARS = 64
+MAX_AUTH_INTERVAL = 3600
+MAX_AUTH_EXPIRES = 86400
 MAX_ITEM_TEXT = 500
 MAX_DURATION = 864000
+MAX_LYRICS_CHARS = 8000
+MAX_GENRES = 8
+SEARCH_KINDS = frozenset({"track", "album", "artist", "playlist"})
+COVER_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 
 PLUGIN_ID_PATTERN = r"^[a-z][a-z0-9-]{0,62}$"
 CAPABILITY_PATTERN = r"^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+$"
@@ -65,6 +76,7 @@ LIBRARY_RE = re.compile(LIBRARY_PATTERN)
 RELATIVE_SEGMENT_RE = re.compile(RELATIVE_SEGMENT_PATTERN)
 RELATIVE_DOT_RE = re.compile(RELATIVE_DOT_PATTERN)
 RELATIVE_PART_RE = re.compile(RELATIVE_PART_PATTERN)
+HTTPS_URL_RE = re.compile(r"^https://\S+$")
 
 MISSING_REQUEST_ID = "0"
 _REQUEST_KEYS = frozenset({"type", "protocol", "id", "action", "input"})
@@ -153,9 +165,22 @@ def query_secret(payload: Mapping[str, Any]) -> str:
 def request_secrets(payload: Mapping[str, Any]) -> list[str]:
     """Return request values that must stay out of messages, logs, and argv."""
     found: list[str] = []
-    for secret in (url_secret(payload), query_secret(payload)):
+    for secret in (url_secret(payload), query_secret(payload), *auth_secrets(payload)):
         if secret and secret not in found:
             found.append(secret)
+    return found
+
+
+def auth_secrets(payload: Mapping[str, Any]) -> list[str]:
+    """Return account.auth credentials from a request, when it has them."""
+    raw_input = payload.get("input")
+    if not isinstance(raw_input, dict):
+        return []
+    found: list[str] = []
+    for key in ("secret", "handle"):
+        value = raw_input.get(key)
+        if isinstance(value, str) and value and value not in found:
+            found.append(value)
     return found
 
 

@@ -164,6 +164,24 @@ Compose монтирует его в player **на запись** как `/plugi
 Таймаут и параллелизм — `MUSIK_PLUGIN_TIMEOUT` (900 секунд) и
 `MUSIK_PLUGIN_CONCURRENCY` (2).
 
+### Внешний плагин
+
+Плагин живёт в своём репозитории. Плеер его не собирает и не вызывает команды
+вне `describe` и `run`. Положите manifest в каталог плагинов и перезапустите
+плеер. Поиск и импорт — `library.search` и `library.import_url`. Если `describe`
+объявляет `account.auth`, на вкладке импорта появляется вход: код устройства
+или вставка секрета. Секрет сохраняет сам плагин.
+
+Пример установки отдельного пакета:
+
+```sh
+cd /path/to/musik-plugin-yandex
+make install PLUGINS_DIR="${MUSIK_PLUGIN_DIRS:-$HOME/.local/share/musik/plugins}"
+```
+
+Свои переменные этот пакет читает из окружения player. Список — в README
+плагина. Вход из интерфейса работает, когда пакет говорит `account.auth`.
+
 ## Makefile
 
 | Цель | Действие |

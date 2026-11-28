@@ -21,6 +21,7 @@ import (
 var reloadKinds = map[string]bool{
 	"embed": true, "full_rescan": true, "clusters": true,
 	"daily": true, "album_tips": true, "mix_pack": true, "train_ranker": true,
+	"deezer": true,
 }
 
 type Service struct {

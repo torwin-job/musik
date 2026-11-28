@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import signal
 import sys
@@ -11,7 +12,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from musik_plugin.errors import (
     CODE_CANCELLED,
@@ -23,20 +24,28 @@ from musik_plugin.errors import (
     PluginError,
 )
 from musik_plugin.messages import (
+    AuthRequest,
     ImportURLRequest,
     Request,
     SearchRequest,
+    bind_auth_request,
     bind_import_request,
     bind_search_request,
+    build_auth_result,
     build_error,
     build_progress,
     build_result,
     build_search_result,
+    normalize_catalog_albums,
+    normalize_catalog_tracks,
     parse_request,
 )
 from musik_plugin.paths import AtomicFile, contained_path, join_relative
 from musik_plugin.protocol import (
+    ACCOUNT_AUTH,
     KNOWN_CAPABILITIES,
+    COVER_SUFFIXES,
+    MAX_LYRICS_CHARS,
     LIBRARY_IMPORT_URL,
     LIBRARY_SEARCH,
     MAX_DESCRIPTION_CHARS,
@@ -84,6 +93,9 @@ class Plugin:
     def search(self, request: SearchRequest, session: Session) -> Sequence[Mapping[str, object]]:
         raise PluginError(CODE_UNSUPPORTED_ACTION, "unsupported action")
 
+    def auth(self, request: AuthRequest, session: Session) -> Mapping[str, object]:
+        raise PluginError(CODE_UNSUPPORTED_ACTION, "unsupported action")
+
 
 def _redact_progress_items(
     items: Sequence[Mapping[str, object]],
@@ -118,6 +130,8 @@ class Session:
         self._state = state
         self._stdout = stdout
         self.request_id = request_id
+        self.tracks: list[dict[str, Any]] = []
+        self.albums: list[dict[str, Any]] = []
 
     @property
     def cancelled(self) -> bool:
@@ -188,6 +202,37 @@ class Session:
             handle.write(data)
         return self.destination(name)
 
+    def publish_cover(self, name: str, data: bytes) -> str:
+        """Write a JPEG, PNG, or WebP cover and return its library-relative path."""
+        suffix = name[name.rfind(".") :].lower() if isinstance(name, str) and "." in name else ""
+        if suffix not in COVER_SUFFIXES:
+            raise PluginError(CODE_WRITE_FAILED, "cover path is invalid")
+        return self.publish_bytes(name, data)
+
+    def publish_text(self, name: str, text: str) -> str:
+        """Write UTF-8 text, such as lyrics, and return its library-relative path."""
+        if not isinstance(text, str) or "\x00" in text or len(text) > MAX_LYRICS_CHARS:
+            raise PluginError(CODE_WRITE_FAILED, "text payload is invalid")
+        return self.publish_bytes(name, text.encode("utf-8"))
+
+    def add_track(self, **fields: Any) -> None:
+        """Remember metadata for one audio file already named in the import result.
+
+        ``path`` is the library-relative path from ``publish_bytes``. Optional
+        fields are ``title``, ``artist``, ``album``, ``album_artist``,
+        ``track_number``, ``year``, ``genres``, ``lyrics``, ``synced_lyrics``,
+        and ``cover`` (a path from ``publish_cover``).
+        """
+        self.tracks.append(dict(fields))
+
+    def add_album(self, **fields: Any) -> None:
+        """Remember an album. Required fields are ``title`` and ``artist``.
+
+        ``cover`` is optional and is a path from ``publish_cover``. ``year`` is
+        optional. Tracks of that album that have no cover of their own take this one.
+        """
+        self.albums.append(dict(fields))
+
 
 def describe_payload(plugin: Plugin) -> dict[str, object]:
     validate_plugin(plugin)
@@ -222,6 +267,8 @@ def validate_plugin(plugin: Plugin) -> None:
         raise PluginConfigError("library.import_url is not implemented")
     if LIBRARY_SEARCH in capabilities and type(plugin).search is Plugin.search:
         raise PluginConfigError("library.search is not implemented")
+    if ACCOUNT_AUTH in capabilities and type(plugin).auth is Plugin.auth:
+        raise PluginConfigError("account.auth is not implemented")
     for label, limit in (
         (plugin.name, MAX_NAME_CHARS),
         (plugin.version, MAX_VERSION_CHARS),
@@ -311,6 +358,8 @@ def _run(plugin: Plugin, stdin: BinaryIO, stdout: BinaryIO, state: RunState) -> 
             return _run_import(plugin, stdout, state, request)
         if request.action == LIBRARY_SEARCH:
             return _run_search(plugin, stdout, state, request)
+        if request.action == ACCOUNT_AUTH:
+            return _run_auth(plugin, stdout, state, request)
         raise PluginError(CODE_UNSUPPORTED_ACTION, "unsupported action")
     except PluginError as exc:
         _write_failure(stdout, state, exc.code, exc.message)
@@ -343,8 +392,12 @@ def _run_import(plugin: Plugin, stdout: BinaryIO, state: RunState, request: Requ
         dest_dir=bound.dest_dir,
         secrets=state.secrets,
     )
+    _require_covers(root, bound.dest_dir, session.tracks, session.albums)
     state.finished = True
-    write_message(stdout, build_result(request_id=bound.id, paths=paths))
+    write_message(
+        stdout,
+        build_result(request_id=bound.id, paths=paths, tracks=session.tracks, albums=session.albums),
+    )
     return 0
 
 
@@ -366,10 +419,60 @@ def _run_search(plugin: Plugin, stdout: BinaryIO, state: RunState, request: Requ
     return 0
 
 
+def _run_auth(plugin: Plugin, stdout: BinaryIO, state: RunState, request: Request) -> int:
+    if ACCOUNT_AUTH not in tuple(plugin.capabilities):
+        raise PluginError(CODE_UNSUPPORTED_ACTION, "unsupported action")
+    bound = bind_auth_request(request)
+    _remember_secrets(state, [bound.handle, bound.secret])
+    session = Session(
+        library=None,
+        dest_dir="",
+        state=state,
+        stdout=stdout,
+        request_id=bound.id,
+    )
+    returned = plugin.auth(bound, session)
+    if not isinstance(returned, Mapping):
+        raise PluginError(CODE_INTERNAL, "auth result is invalid")
+    payload = build_auth_result(request_id=bound.id, op=bound.op, body=returned)
+    if _auth_result_leaks(payload, secret=bound.secret, handle=bound.handle):
+        raise PluginError(CODE_INTERNAL, "auth result is invalid")
+    state.finished = True
+    write_message(stdout, payload)
+    return 0
+
+
+def _auth_result_leaks(payload: Mapping[str, Any], *, secret: str, handle: str) -> bool:
+    body = dict(payload.get("result") or {})
+    if body.get("op") == "start":
+        issued = body.pop("handle", "")
+        if isinstance(issued, str) and secret and secret in issued:
+            return True
+    blob = json.dumps(body, ensure_ascii=False)
+    if secret and secret in blob:
+        return True
+    return bool(handle and handle in blob)
+
+
 def _remember_secrets(state: RunState, secrets: list[str]) -> None:
     for secret in secrets:
         if secret and secret not in state.secrets:
             state.secrets.append(secret)
+
+
+def _require_covers(library: Path, dest_dir: str, tracks: Sequence[Mapping[str, Any]], albums: Sequence[Mapping[str, Any]]) -> None:
+    dest = contained_path(library, dest_dir)
+    for row in (*tracks, *albums):
+        cover = row.get("cover")
+        if not isinstance(cover, str) or not cover:
+            continue
+        try:
+            final = contained_path(library, cover)
+            final.relative_to(dest)
+        except (PluginError, ValueError):
+            raise PluginError(CODE_WRITE_FAILED, "cover path is invalid") from None
+        if not final.is_file():
+            raise PluginError(CODE_WRITE_FAILED, "cover file is missing")
 
 
 def _normalize_returned(

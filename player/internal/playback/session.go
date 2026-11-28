@@ -14,15 +14,17 @@ import (
 // Session holds per-tab / per-client playback state.
 // Taste profile is shared (one user); only current/queue/exclude are isolated.
 type Session struct {
-	mu                sync.Mutex
-	ID                string
-	Mode              string // radio|session|daily|playlist|later|listen|share
-	Current           int64
-	CurrentItem       queue.Item
-	Prev              int64
-	BackStack         []queue.Item
-	Queue             []queue.Item
-	Exclude           map[int64]bool
+	mu          sync.Mutex
+	ID          string
+	Mode        string // radio|session|daily|playlist|later|listen|share
+	Current     int64
+	CurrentItem queue.Item
+	Prev        int64
+	BackStack   []queue.Item
+	Queue       []queue.Item
+	Exclude     map[int64]bool
+	// Allow, when non-nil, fences radio to these track ids for the life of the session.
+	Allow             map[int64]bool
 	Rated             map[int64]string // track_id → like|dislike
 	DailyIDs          []int64
 	DailyPos          int
@@ -99,6 +101,7 @@ type persistedSessionTaste struct {
 	taste.SessionState
 	Anchor  RadioAnchor  `json:"radio_anchor,omitempty"`
 	Chapter TasteChapter `json:"taste_chapter,omitempty"`
+	Allow   []int64      `json:"radio_allow,omitempty"`
 }
 
 func hydrate(row db.PlaySessionRow) *Session {
@@ -128,6 +131,14 @@ func hydrate(row db.PlaySessionRow) *Session {
 			sess.TasteState = stored.SessionState
 			sess.Anchor = stored.Anchor
 			sess.Chapter = stored.Chapter
+			if len(stored.Allow) > 0 {
+				sess.Allow = map[int64]bool{}
+				for _, id := range stored.Allow {
+					if id > 0 {
+						sess.Allow[id] = true
+					}
+				}
+			}
 		}
 	}
 	if row.ExcludeJSON != "" {
@@ -177,11 +188,15 @@ func (e *Engine) persistLocked(sess *Session) {
 	profile := sess.TransitionProfile
 	anchor := sess.Anchor
 	chapter := sess.Chapter
+	allowIDs := make([]int64, 0, len(sess.Allow))
+	for id := range sess.Allow {
+		allowIDs = append(allowIDs, id)
+	}
 	updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	e.enqueue(func() {
 		qj, _ := json.Marshal(queueItems)
 		cij, _ := json.Marshal(currentItem)
-		tsj, _ := json.Marshal(persistedSessionTaste{SessionState: tasteState, Anchor: anchor, Chapter: chapter})
+		tsj, _ := json.Marshal(persistedSessionTaste{SessionState: tasteState, Anchor: anchor, Chapter: chapter, Allow: allowIDs})
 		ej, _ := json.Marshal(exclude)
 		rj, _ := json.Marshal(rated)
 		dj, _ := json.Marshal(dailyIDs)

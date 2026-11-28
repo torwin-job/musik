@@ -120,6 +120,44 @@ def test_explicit_destination_is_honored(tmp_path: Path) -> None:
     assert (library / "incoming" / "box" / "song.mp3").read_bytes() == b"audio-bytes"
 
 
+class CatalogWriter(Plugin):
+    id = "demo"
+    capabilities = ("library.import_url",)
+
+    def import_url(self, request, session):
+        audio = session.publish_bytes("01.mp3", b"audio-bytes")
+        cover = session.publish_cover("cover.jpg", b"jpeg-bytes")
+        session.publish_text("01.txt", "line one\nline two")
+        session.add_album(title="Album", artist="Artist", year=2020, cover=cover)
+        session.add_track(
+            path=audio,
+            title="Song",
+            artist="Artist",
+            album="Album",
+            track_number=1,
+            year=2020,
+            genres=["pop"],
+            lyrics="line one\nline two",
+            cover=cover,
+        )
+        return [audio]
+
+
+def test_import_can_attach_tracks_albums_and_covers(tmp_path: Path) -> None:
+    library = tmp_path / "library"
+    library.mkdir()
+    code, stdout, stderr = _run_capture(CatalogWriter(), library)
+    assert code == 0, (stdout, stderr)
+    result = loads_object(stdout.splitlines()[-1])["result"]
+    jsonschema.Draft202012Validator(MESSAGES).validate(loads_object(stdout.splitlines()[-1]))
+    assert result["paths"] == ["imports/demo/01.mp3"]
+    assert result["tracks"][0]["lyrics"] == "line one\nline two"
+    assert result["tracks"][0]["cover"] == "imports/demo/cover.jpg"
+    assert result["albums"][0]["title"] == "Album"
+    assert (library / "imports" / "demo" / "cover.jpg").read_bytes() == b"jpeg-bytes"
+    assert (library / "imports" / "demo" / "01.txt").read_text(encoding="utf-8") == "line one\nline two"
+
+
 def test_protocol_mismatch_does_not_call_the_plugin(tmp_path: Path) -> None:
     library = tmp_path / "library"
     library.mkdir()
@@ -185,6 +223,44 @@ def test_search_dispatches_on_action_and_redacts_the_query(tmp_path: Path) -> No
     assert plugin.seen.limit == 8
     assert query not in stdout.decode()
     assert query not in stderr
+
+
+def test_auth_submit_keeps_the_secret_out_of_the_result(tmp_path: Path) -> None:
+    library = tmp_path / "library"
+    library.mkdir()
+    secret = "plugin-auth-secret-value"
+
+    class Account(Plugin):
+        id = "example"
+        capabilities = ("library.import_url", "account.auth")
+
+        def import_url(self, request, session):
+            raise AssertionError("import was called")
+
+        def auth(self, request, session):
+            if request.op == "status":
+                return {"connected": False, "methods": ["secret"]}
+            if request.op == "submit":
+                assert request.secret == secret
+                session.progress(phase="write", message=request.secret)
+                return {"ok": True, "token": request.secret}
+            raise AssertionError(request.op)
+
+    plugin = Account()
+    document = {
+        "type": "request",
+        "protocol": "1",
+        "id": "job-1",
+        "action": "account.auth",
+        "input": {"op": "submit", "secret": secret},
+    }
+    code, stdout, stderr = _run_capture(plugin, library, raw=(json.dumps(document) + "\n").encode())
+    assert code == 0, (stdout, stderr)
+    result = loads_object(stdout.splitlines()[-1])
+    assert result["result"] == {"op": "submit", "ok": True}
+    assert secret not in stdout.decode()
+    assert secret not in stderr
+    assert "token" not in result["result"]
 
 
 def test_import_only_plugin_rejects_search(tmp_path: Path) -> None:

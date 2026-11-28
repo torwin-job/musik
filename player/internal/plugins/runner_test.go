@@ -397,6 +397,60 @@ raise SystemExit(1)
 	}
 }
 
+func TestAuthKeepsTheSecretOutOfArgv(t *testing.T) {
+	secret := "musik-plugin-auth-secret"
+	dir := t.TempDir()
+	script := writeScript(t, dir, "plugin", `
+import json, os, sys, pathlib
+ROOT = pathlib.Path(__file__).resolve().parent
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+(ROOT / "argv.json").write_text(json.dumps(sys.argv))
+(ROOT / "env").write_text("\n".join("%s=%s" % item for item in os.environ.items()))
+args = sys.argv[1:]
+if args == ["describe"]:
+    emit({"type": "describe", "protocol": "1", "id": "example", "capabilities": ["library.import_url", "account.auth"]})
+    raise SystemExit(0)
+if args != ["run"]:
+    raise SystemExit(2)
+req = json.loads(sys.stdin.readline())
+op = req["input"]["op"]
+if op == "status":
+    emit({"type": "result", "protocol": "1", "id": req["id"], "result": {"op": "status", "connected": False, "methods": ["secret"]}})
+elif op == "submit":
+    emit({"type": "result", "protocol": "1", "id": req["id"], "result": {"op": "submit", "ok": True}})
+else:
+    raise SystemExit(2)
+`)
+	plugin := Plugin{ID: "example", Executable: script, Capabilities: []string{CapabilityImportURL, CapabilityAuth}}
+	view, err := NewRunner(testLimits()).Auth(context.Background(), plugin, AuthJob{ID: "job-1", Op: AuthOpSubmit, Secret: secret})
+	if err != nil || !view.OK || view.Op != AuthOpSubmit {
+		t.Fatalf("view = %#v err = %v", view, err)
+	}
+	var argv []string
+	if err := json.Unmarshal([]byte(mustRead(t, filepath.Join(dir, "argv.json"))), &argv); err != nil {
+		t.Fatal(err)
+	}
+	if len(argv) != 2 || argv[1] != "run" || strings.Contains(strings.Join(argv, "\n"), secret) || strings.Contains(mustRead(t, filepath.Join(dir, "env")), secret) {
+		t.Fatal("secret leaked into argv or the environment")
+	}
+
+	leaky := writeScript(t, dir, "leaky", `
+import json, sys
+req = json.loads(sys.stdin.readline())
+sys.stderr.write(req["input"].get("secret", "") + "\n")
+raise SystemExit(1)
+`)
+	_, err = NewRunner(testLimits()).Auth(context.Background(), Plugin{
+		ID: "example", Executable: leaky, Capabilities: []string{CapabilityAuth},
+	}, AuthJob{ID: "job-1", Op: AuthOpSubmit, Secret: secret})
+	var failure *Failure
+	if !errors.As(err, &failure) || strings.Contains(failure.Error(), secret) || strings.Contains(failure.Stderr, secret) {
+		t.Fatalf("failure = %#v", err)
+	}
+}
+
 func examplePlugin(executable string) Plugin {
 	return examplePluginID("example", executable)
 }

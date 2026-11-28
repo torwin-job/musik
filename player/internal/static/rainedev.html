@@ -33,7 +33,7 @@
   <title>musik · RaineDev</title>
   <link rel="stylesheet" href="/fonts.css?v=e54fa79d7a">
   <link rel="stylesheet" href="/themes/base.css">
-  <link rel="stylesheet" href="/style.css?v=listen1">
+  <link rel="stylesheet" href="/style.css?v=auth1">
   <script>try { var savedTheme=JSON.parse(localStorage.getItem("musik_theme")||"null"); if(savedTheme&&savedTheme.id&&savedTheme.id!=="ember"&&/^[a-z][a-z0-9-]{0,31}$/.test(savedTheme.id)) document.write('<link rel="stylesheet" href="/themes/'+savedTheme.id+'.css?v=retro5">'); } catch(e) {};</script>
   <link rel="stylesheet" href="/rainedev.css?v=rainedev5">
 </head>
@@ -55,7 +55,8 @@
     <header class="top">
       <div class="brand-block"><div class="brand"><img src="/icons/rainedev.svg" width="44" height="44" alt=""><span>musik<small>твоя музыка, рядом</small></span></div><p class="tagline" id="maturity">твой локальный микс</p></div><nav class="tabs" aria-label="Разделы">
         <button type="button" class="tab active" data-view="home" aria-current="page" aria-label="Главная"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z"></path></svg><span>Главная</span></button>
-        <button type="button" class="tab" data-view="library" aria-label="Библиотека"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v16M9 4v16M14 4v16M19 4l3 16"></path></svg><span>Библиотека</span></button>
+        <button type="button" class="tab" data-view="library" data-nav="collection" data-lib-default="tracks" aria-label="Библиотека"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v16M9 4v16M14 4v16M19 4l3 16"></path></svg><span>Библиотека</span></button>
+        <button type="button" class="tab" data-view="library" data-nav="map" data-lib-default="map" aria-label="Карта"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="7" r="2"></circle><circle cx="18" cy="5" r="2"></circle><circle cx="14" cy="18" r="2"></circle><path d="m8 6.5 8-1M7 9l6 7"></path></svg><span>Карта</span></button>
         <button type="button" class="tab" data-view="collections" aria-label="Плейлисты"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h12M4 11h12M4 16h7M18 13v8m-4-4h8"></path></svg><span>Плейлисты</span></button>
         <button type="button" class="tab" data-view="player" aria-label="Сейчас играет"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13M9 8l12-2M9 18a3 3 0 1 1-3-3c1.7 0 3 1.3 3 3Zm12-2a3 3 0 1 1-3-3c1.7 0 3 1.3 3 3Z"></path></svg><span>Сейчас играет</span></button>
         <button type="button" class="tab" data-view="profile" aria-label="Профиль"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21a8 8 0 0 0-16 0M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"></path></svg><span>Профиль</span></button>
@@ -341,7 +342,7 @@
       </section>
 
       <section id="view-library" class="view">
-        <h1 class="page-title" id="lib-title">Коллекция</h1>
+        <h1 class="page-title" id="lib-title" data-default-title="Коллекция">Коллекция</h1>
         <p class="sub" id="lib-count">—</p>
         <div class="seg" role="tablist" aria-label="Разделы библиотеки">
           <button type="button" class="seg-btn" data-lib="games">Игры</button>
@@ -354,6 +355,7 @@
         <div class="lib-tools">
           <input id="lib-filter" type="search" placeholder="Трек, альбом, игра…" autocomplete="off" aria-label="Поиск по коллекции">
           <select id="lib-sort" aria-label="Сортировка"></select>
+          <button type="button" class="btn" id="btn-deezer" title="Deezer — обложки, LRCLIB — тексты. Файлы треков не скачиваются.">Обложки и тексты</button>
         </div>
         <div id="lib-artist-head" class="lib-artist-head" hidden>
           <button type="button" class="text-link" id="lib-artist-back">все артисты</button>
@@ -372,6 +374,109 @@
         </div>
         <ul id="lib-list" class="track-list"></ul>
         <div id="lib-grid" class="lib-grid" hidden></div>
+        <div id="lib-map" class="lib-map" hidden>
+          <div class="map-stage" id="map-stage">
+            <canvas id="map-bg" aria-hidden="true"></canvas>
+            <canvas id="map-canvas" aria-label="Граф библиотеки: похожие по звучанию треки связаны"></canvas>
+            <div class="map-labels" id="map-labels"></div>
+            <canvas class="map-overlay" id="map-overlay" aria-hidden="true"></canvas>
+            <div class="map-card" id="map-card" hidden></div>
+            <p class="map-empty sub" id="map-empty" hidden></p>
+            <div class="map-selection" id="map-selection" hidden>
+              <span id="map-sel-count"></span>
+              <button type="button" class="btn primary" id="map-sel-radio">Радио в зоне</button>
+              <button type="button" class="btn" id="map-sel-play">Играть</button>
+              <button type="button" class="btn" id="map-sel-shuffle">Перемешать</button>
+              <button type="button" class="btn" id="map-sel-taste">В вкус</button>
+              <button type="button" class="map-icon" id="map-sel-clear" aria-label="Сбросить выделение">×</button>
+            </div>
+          </div>
+          <aside class="map-panel" id="map-panel" aria-label="Настройки графа">
+            <div class="map-panel-head">
+              <strong>Граф</strong>
+              <span class="map-panel-meta" id="map-panel-meta"></span>
+            </div>
+
+            <section class="map-section">
+              <h3 class="map-section-title">Вид</h3>
+              <label class="map-field">
+                <span>Жанр</span>
+                <select id="map-genre" class="map-genre" aria-label="Жанр"><option value="">Все</option></select>
+              </label>
+              <label class="map-field">
+                <span>Режим</span>
+                <select id="map-mode" aria-label="Режим графа">
+                  <option value="global">Весь граф</option>
+                  <option value="local">Только вокруг текущего трека</option>
+                </select>
+              </label>
+              <label class="map-field">
+                <span>Цвет точек</span>
+                <select id="map-color-by" aria-label="Цвет узлов">
+                  <option value="mood">По настроению</option>
+                  <option value="genre">По жанру</option>
+                  <option value="flat">Один цвет</option>
+                </select>
+              </label>
+              <label class="map-field">
+                <span>Размер точек</span>
+                <select id="map-size-by" aria-label="Размер узлов">
+                  <option value="uniform">Одинаковый</option>
+                  <option value="plays">Чаще слушал — крупнее</option>
+                  <option value="favorites">Любимое крупнее</option>
+                </select>
+              </label>
+              <label class="map-field">
+                <span>Подсветка на карте</span>
+                <select id="map-taste" aria-label="Подсветка вкуса на карте">
+                  <option value="all">Все одинаково</option>
+                  <option value="familiar">Ярче то, что уже слушаешь</option>
+                  <option value="fresh">Ярче то, что почти не слушал</option>
+                </select>
+              </label>
+            </section>
+
+            <section class="map-section">
+              <h3 class="map-section-title">Связи похожести</h3>
+              <p class="map-help">Линии между треками, которые <em>звучат</em> похоже. Не ваши переходы — соседство по эмбеддингам.</p>
+              <div class="map-seg" id="map-density-seg" role="group" aria-label="Сколько связей рисовать">
+                <button type="button" class="map-seg-btn" data-density="15">Мало</button>
+                <button type="button" class="map-seg-btn" data-density="55">Обычно</button>
+                <button type="button" class="map-seg-btn" data-density="90">Много</button>
+              </div>
+              <p class="map-help" id="map-density-hint">У каждого трека рисуем средних соседей.</p>
+              <input id="map-density" type="hidden" value="55" />
+            </section>
+
+            <section class="map-section">
+              <h3 class="map-section-title">Вкус радио</h3>
+              <p class="map-help">Это уже не картинка: двигаешь — меняется, сколько нового будет в радио.</p>
+              <label class="map-field map-field-range">
+                <span>Новизна <em id="map-explore-val">—</em></span>
+                <input id="map-explore" type="range" min="5" max="70" step="5" value="25" aria-label="Новизна радио" />
+              </label>
+              <p class="map-help" id="map-explore-hint">Ближе к знакомому</p>
+              <p class="map-help">Настроения — не теги файлов: модель CLAP сравнивает звучание трека с короткими описаниями («танцы», «сон», «фокус»…) и ставит подпись там, где такие треки скучковались.</p>
+              <div class="map-moods" id="map-moods" aria-label="Настроения вкуса"></div>
+              <p class="map-help map-help-tight">Пока слушаешь: <em>сейчас</em> едет по трекам, <em>вкус</em> — центр того, что уже крутил и отметил.</p>
+              <button type="button" class="map-btn map-btn-block" id="map-taste-from-sel" hidden>Выделение → в вкус</button>
+            </section>
+
+            <section class="map-section">
+              <h3 class="map-section-title">Слои</h3>
+              <div class="map-toggles" id="map-layers" role="group" aria-label="Слои графа"></div>
+            </section>
+
+            <div class="map-panel-tools">
+              <p class="map-help">Обведи зоны — радио только оттуда. Следующий контур добавляет, Alt — вычитает.</p>
+              <button type="button" class="map-btn" id="map-lasso" aria-pressed="false">Область</button>
+              <button type="button" class="map-icon" id="map-zoom-out" aria-label="Отдалить">−</button>
+              <button type="button" class="map-icon" id="map-zoom-in" aria-label="Приблизить">+</button>
+              <button type="button" class="map-icon" id="map-fit" aria-label="Вписать граф" title="Вписать граф">⊡</button>
+              <button type="button" class="map-icon" id="map-full" aria-label="На весь экран" aria-pressed="false" title="На весь экран">⛶</button>
+            </div>
+          </aside>
+        </div>
       </section>
 
       <section id="view-collections" class="view">
@@ -668,7 +773,8 @@
   <nav class="mobile-nav" id="mobile-nav" aria-label="Разделы">
       <button type="button" class="tab active" data-view="home" aria-label="Главная"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z"></path></svg><span>Главная</span></button>
       <button type="button" class="tab" data-view="player" aria-label="Сейчас играет"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13M9 8l12-2M9 18a3 3 0 1 1-3-3c1.7 0 3 1.3 3 3Zm12-2a3 3 0 1 1-3-3c1.7 0 3 1.3 3 3Z"></path></svg><span>Сейчас играет</span></button>
-      <button type="button" class="tab" data-view="library" aria-label="Библиотека"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v16M9 4v16M14 4v16M19 4l3 16"></path></svg><span>Библиотека</span></button>
+      <button type="button" class="tab" data-view="library" data-nav="collection" data-lib-default="tracks" aria-label="Библиотека"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v16M9 4v16M14 4v16M19 4l3 16"></path></svg><span>Библиотека</span></button>
+        <button type="button" class="tab" data-view="library" data-nav="map" data-lib-default="map" aria-label="Карта"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="7" r="2"></circle><circle cx="18" cy="5" r="2"></circle><circle cx="14" cy="18" r="2"></circle><path d="m8 6.5 8-1M7 9l6 7"></path></svg><span>Карта</span></button>
       <button type="button" class="tab" data-view="collections" aria-label="Плейлисты"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h12M4 11h12M4 16h7M18 13v8m-4-4h8"></path></svg><span>Плейлисты</span></button>
       <button type="button" class="tab" data-view="profile" aria-label="Профиль"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21a8 8 0 0 0-16 0M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"></path></svg><span>Профиль</span></button>
     </nav>
@@ -695,6 +801,6 @@
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
   <script src="/rainedev.js?v=rainedev3"></script>
-  <script src="/app.js?v=rainedev3"></script>
+  <script src="/app.js?v=auth2"></script>
 </body>
 </html>

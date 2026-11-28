@@ -144,23 +144,19 @@ func CompatibleCapabilities(manifest Manifest, describe Describe) ([]string, err
 		}
 		usable = append(usable, capability)
 	}
-	if !hasString(usable, CapabilityImportURL) {
+	if len(usable) == 0 {
 		return nil, manifestError("plugin has no usable capabilities")
 	}
 	return usable, nil
 }
 
 func runnableCapability(name string) bool {
-	return name == CapabilityImportURL || name == CapabilitySearch
-}
-
-func hasString(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
+	switch name {
+	case CapabilityImportURL, CapabilitySearch, CapabilityAuth:
+		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // ConflictingIDs returns ids that appear on more than one manifest, in

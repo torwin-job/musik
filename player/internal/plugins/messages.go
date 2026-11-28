@@ -1,5 +1,7 @@
 package plugins
 
+import "strings"
+
 // Describe is the document written by `<executable> describe`.
 type Describe struct {
 	ID           string
@@ -28,10 +30,37 @@ type Progress struct {
 	ProgressExtra map[string]any
 }
 
+// CatalogTrack is optional metadata for one imported audio file.
+// Path is library-relative and must also appear in Result.Paths.
+type CatalogTrack struct {
+	Path         string   `json:"path"`
+	Title        string   `json:"title,omitempty"`
+	Artist       string   `json:"artist,omitempty"`
+	Album        string   `json:"album,omitempty"`
+	AlbumArtist  string   `json:"album_artist,omitempty"`
+	TrackNumber  int      `json:"track_number,omitempty"`
+	Year         int      `json:"year,omitempty"`
+	Genres       []string `json:"genres,omitempty"`
+	Lyrics       string   `json:"lyrics,omitempty"`
+	SyncedLyrics string   `json:"synced_lyrics,omitempty"`
+	Cover        string   `json:"cover,omitempty"`
+}
+
+// CatalogAlbum is optional album metadata. Cover is a library-relative image
+// the plugin already wrote. The catalog groups tracks by title and artist.
+type CatalogAlbum struct {
+	Title  string `json:"title"`
+	Artist string `json:"artist"`
+	Year   int    `json:"year,omitempty"`
+	Cover  string `json:"cover,omitempty"`
+}
+
 // Result is a successful terminal line.
 type Result struct {
 	ID          string
 	Paths       []string
+	Tracks      []CatalogTrack
+	Albums      []CatalogAlbum
 	Extra       map[string]any
 	ResultExtra map[string]any
 }
@@ -193,18 +222,30 @@ func ParseResult(payload map[string]any) (Result, error) {
 		return Result{}, failure(CodeInvalidRequest, "result paths are invalid")
 	}
 	paths := make([]string, 0, len(rawPaths))
+	seen := map[string]struct{}{}
 	for _, item := range rawPaths {
 		text, ok := item.(string)
 		if !ok || !validRelativePath(text) {
 			return Result{}, failure(CodeInvalidRequest, "result paths are invalid")
 		}
 		paths = append(paths, text)
+		seen[text] = struct{}{}
+	}
+	tracks, err := parseCatalogTracks(body["tracks"], seen)
+	if err != nil {
+		return Result{}, err
+	}
+	albums, err := parseCatalogAlbums(body["albums"])
+	if err != nil {
+		return Result{}, err
 	}
 	return Result{
 		ID:          id,
 		Paths:       paths,
+		Tracks:      tracks,
+		Albums:      albums,
 		Extra:       extraFields(payload, "type", "protocol", "id", "result"),
-		ResultExtra: extraFields(body, "paths"),
+		ResultExtra: extraFields(body, "paths", "tracks", "albums"),
 	}, nil
 }
 
@@ -293,7 +334,10 @@ func buildImportRequest(id, url, library, destDir string) ([]byte, error) {
 type SearchItem struct {
 	Title    string
 	Artist   string
+	Album    string
 	URL      string
+	Kind     string
+	Cover    string
 	Duration *int
 	Extra    map[string]any
 }
@@ -367,7 +411,7 @@ func parseSearchItem(item map[string]any) (SearchItem, error) {
 	parsed := SearchItem{
 		Title: title,
 		URL:   url,
-		Extra: extraFields(item, "title", "artist", "url", "duration"),
+		Extra: extraFields(item, "title", "artist", "album", "url", "duration", "kind", "cover"),
 	}
 	if _, present := item["artist"]; present {
 		artist, ok := stringField(item, "artist")
@@ -375,6 +419,27 @@ func parseSearchItem(item map[string]any) (SearchItem, error) {
 			return SearchItem{}, failure(CodeInvalidRequest, "search items are invalid")
 		}
 		parsed.Artist = artist
+	}
+	if _, present := item["album"]; present {
+		album, ok := stringField(item, "album")
+		if !ok || !validText(album, maxItemText) {
+			return SearchItem{}, failure(CodeInvalidRequest, "search items are invalid")
+		}
+		parsed.Album = album
+	}
+	if _, present := item["kind"]; present {
+		kind, ok := stringField(item, "kind")
+		if !ok || !validSearchKind(kind) {
+			return SearchItem{}, failure(CodeInvalidRequest, "search items are invalid")
+		}
+		parsed.Kind = kind
+	}
+	if _, present := item["cover"]; present {
+		cover, ok := stringField(item, "cover")
+		if !ok || !validText(cover, maxURLChars) {
+			return SearchItem{}, failure(CodeInvalidRequest, "search items are invalid")
+		}
+		parsed.Cover = cover
 	}
 	if raw, present := item["duration"]; present {
 		duration, ok := wholeNumber(raw, 0, maxDuration)
@@ -419,4 +484,186 @@ func buildSearchRequest(id, query string, limit int) ([]byte, error) {
 			Limit: limit,
 		},
 	})
+}
+
+func validSearchKind(kind string) bool {
+	switch kind {
+	case "track", "album", "artist", "playlist":
+		return true
+	default:
+		return false
+	}
+}
+
+func validCoverPath(path string) bool {
+	if !validRelativePath(path) {
+		return false
+	}
+	lower := strings.ToLower(path)
+	return strings.HasSuffix(lower, ".jpg") || strings.HasSuffix(lower, ".jpeg") ||
+		strings.HasSuffix(lower, ".png") || strings.HasSuffix(lower, ".webp")
+}
+
+func parseCatalogTracks(raw any, paths map[string]struct{}) ([]CatalogTrack, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]any)
+	if !ok || len(items) > maxResultPaths {
+		return nil, failure(CodeInvalidRequest, "result tracks are invalid")
+	}
+	out := make([]CatalogTrack, 0, len(items))
+	for _, item := range items {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			return nil, failure(CodeInvalidRequest, "result tracks are invalid")
+		}
+		track, err := parseCatalogTrack(obj, paths)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, track)
+	}
+	return out, nil
+}
+
+func parseCatalogTrack(obj map[string]any, paths map[string]struct{}) (CatalogTrack, error) {
+	path, ok := stringField(obj, "path")
+	if !ok || !validRelativePath(path) {
+		return CatalogTrack{}, failure(CodeInvalidRequest, "result tracks are invalid")
+	}
+	if _, known := paths[path]; !known {
+		return CatalogTrack{}, failure(CodeInvalidRequest, "result tracks are invalid")
+	}
+	track := CatalogTrack{Path: path}
+	var err error
+	if track.Title, ok, err = optionalName(obj, "title"); err != nil || !ok {
+		return CatalogTrack{}, failure(CodeInvalidRequest, "result tracks are invalid")
+	}
+	if track.Artist, ok, err = optionalName(obj, "artist"); err != nil || !ok {
+		return CatalogTrack{}, failure(CodeInvalidRequest, "result tracks are invalid")
+	}
+	if track.Album, ok, err = optionalName(obj, "album"); err != nil || !ok {
+		return CatalogTrack{}, failure(CodeInvalidRequest, "result tracks are invalid")
+	}
+	if track.AlbumArtist, ok, err = optionalName(obj, "album_artist"); err != nil || !ok {
+		return CatalogTrack{}, failure(CodeInvalidRequest, "result tracks are invalid")
+	}
+	if track.Lyrics, ok, err = optionalMultiline(obj, "lyrics"); err != nil || !ok {
+		return CatalogTrack{}, failure(CodeInvalidRequest, "result tracks are invalid")
+	}
+	if track.SyncedLyrics, ok, err = optionalMultiline(obj, "synced_lyrics"); err != nil || !ok {
+		return CatalogTrack{}, failure(CodeInvalidRequest, "result tracks are invalid")
+	}
+	if _, present := obj["track_number"]; present {
+		number, ok := wholeNumber(obj["track_number"], 1, 999)
+		if !ok {
+			return CatalogTrack{}, failure(CodeInvalidRequest, "result tracks are invalid")
+		}
+		track.TrackNumber = number
+	}
+	if _, present := obj["year"]; present {
+		year, ok := wholeNumber(obj["year"], 1000, 9999)
+		if !ok {
+			return CatalogTrack{}, failure(CodeInvalidRequest, "result tracks are invalid")
+		}
+		track.Year = year
+	}
+	if _, present := obj["cover"]; present {
+		cover, ok := stringField(obj, "cover")
+		if !ok || !validCoverPath(cover) {
+			return CatalogTrack{}, failure(CodeInvalidRequest, "result tracks are invalid")
+		}
+		track.Cover = cover
+	}
+	if _, present := obj["genres"]; present {
+		genres, ok := catalogGenres(obj["genres"])
+		if !ok {
+			return CatalogTrack{}, failure(CodeInvalidRequest, "result tracks are invalid")
+		}
+		track.Genres = genres
+	}
+	return track, nil
+}
+
+func parseCatalogAlbums(raw any) ([]CatalogAlbum, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]any)
+	if !ok || len(items) > maxResultPaths {
+		return nil, failure(CodeInvalidRequest, "result albums are invalid")
+	}
+	out := make([]CatalogAlbum, 0, len(items))
+	for _, item := range items {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			return nil, failure(CodeInvalidRequest, "result albums are invalid")
+		}
+		title, ok := stringField(obj, "title")
+		artist, artistOK := stringField(obj, "artist")
+		if !ok || !artistOK || !validText(title, maxCatalogName) || !validText(artist, maxCatalogName) {
+			return nil, failure(CodeInvalidRequest, "result albums are invalid")
+		}
+		album := CatalogAlbum{Title: title, Artist: artist}
+		if _, present := obj["year"]; present {
+			year, ok := wholeNumber(obj["year"], 1000, 9999)
+			if !ok {
+				return nil, failure(CodeInvalidRequest, "result albums are invalid")
+			}
+			album.Year = year
+		}
+		if _, present := obj["cover"]; present {
+			cover, ok := stringField(obj, "cover")
+			if !ok || !validCoverPath(cover) {
+				return nil, failure(CodeInvalidRequest, "result albums are invalid")
+			}
+			album.Cover = cover
+		}
+		out = append(out, album)
+	}
+	return out, nil
+}
+
+func optionalName(obj map[string]any, key string) (string, bool, error) {
+	if _, present := obj[key]; !present {
+		return "", true, nil
+	}
+	value, ok := stringField(obj, key)
+	if !ok || !validText(value, maxCatalogName) {
+		return "", false, nil
+	}
+	return value, true, nil
+}
+
+func optionalMultiline(obj map[string]any, key string) (string, bool, error) {
+	if _, present := obj[key]; !present {
+		return "", true, nil
+	}
+	value, ok := stringField(obj, key)
+	if !ok || !validMultiline(value, maxLyricsChars) {
+		return "", false, nil
+	}
+	return value, true, nil
+}
+
+func catalogGenres(raw any) ([]string, bool) {
+	items, ok := raw.([]any)
+	if !ok || len(items) > maxGenres {
+		return nil, false
+	}
+	out := make([]string, 0, len(items))
+	seen := map[string]struct{}{}
+	for _, item := range items {
+		name, ok := item.(string)
+		if !ok || !validText(name, maxCatalogName) {
+			return nil, false
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out, true
 }

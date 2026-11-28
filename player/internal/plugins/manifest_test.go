@@ -186,8 +186,22 @@ func TestCompatibleCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CompatibleCapabilities(searchOnly, describedSearch); err == nil || err.Error() != "plugin has no usable capabilities" {
-		t.Fatalf("search-only err = %v", err)
+	got, err = CompatibleCapabilities(searchOnly, describedSearch)
+	if err != nil || len(got) != 1 || got[0] != CapabilitySearch {
+		t.Fatalf("search-only usable = %#v, %v", got, err)
+	}
+
+	withAuth, err := ParseManifest(mustObject(t, `{"id":"example","executable":"bin/plugin","protocol":"1","capabilities":["library.import_url","account.auth"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	describedAuth, err := ParseDescribe(mustObject(t, `{"type":"describe","protocol":"1","id":"example","capabilities":["account.auth","library.import_url"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = CompatibleCapabilities(withAuth, describedAuth)
+	if err != nil || len(got) != 2 || got[0] != CapabilityImportURL || got[1] != CapabilityAuth {
+		t.Fatalf("auth usable = %#v, %v", got, err)
 	}
 }
 

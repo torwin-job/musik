@@ -26,6 +26,7 @@ type Limits struct {
 	Concurrency     int
 	Timeout         time.Duration
 	SearchTimeout   time.Duration
+	AuthTimeout     time.Duration
 	DescribeTimeout time.Duration
 	KillGrace       time.Duration
 	MaxStderr       int
@@ -47,6 +48,9 @@ func NewRunner(limits Limits) *Runner {
 	}
 	if limits.SearchTimeout <= 0 {
 		limits.SearchTimeout = 30 * time.Second
+	}
+	if limits.AuthTimeout <= 0 {
+		limits.AuthTimeout = 30 * time.Second
 	}
 	if limits.DescribeTimeout <= 0 {
 		limits.DescribeTimeout = 10 * time.Second
@@ -76,9 +80,12 @@ type ImportJob struct {
 }
 
 // ImportResult holds library-relative paths that resolved inside the destination.
+// Tracks and albums are the optional catalog the plugin attached to those files.
 type ImportResult struct {
 	Paths    []string
 	Absolute []string
+	Tracks   []CatalogTrack
+	Albums   []CatalogAlbum
 }
 
 // Describe runs `<executable> describe` and validates the document.
@@ -396,9 +403,20 @@ func interpretRun(plugin Plugin, job ImportJob, library, dest string, collected 
 			}
 			return ImportResult{}, tagged
 		}
+		if err := AcceptCatalogCovers(library, dest, catalogCovers(*result)); err != nil {
+			tagged := tag(err, plugin.ID, job.ID)
+			var pathErr *Failure
+			if errors.As(tagged, &pathErr) {
+				pathErr.Stderr = stderr
+				pathErr.ExitCode = exit
+			}
+			return ImportResult{}, tagged
+		}
 		imported := ImportResult{
 			Paths:    make([]string, len(resolved)),
 			Absolute: make([]string, len(resolved)),
+			Tracks:   result.Tracks,
+			Albums:   result.Albums,
 		}
 		for i, path := range resolved {
 			imported.Paths[i] = path.Relative
@@ -545,7 +563,7 @@ func readRunStdout(r io.Reader, job ImportJob, parent context.Context, out *outc
 			}
 		case "result":
 			result, err := ParseResult(payload)
-			if err != nil || result.ID != job.ID || pathsLeak(result.Paths, job.URL) {
+			if err != nil || result.ID != job.ID || catalogLeaks(result, job.URL) {
 				out.setProto()
 				abort(errProtocolStop)
 				return
@@ -755,6 +773,39 @@ func (o *searchOutcome) terminalLocked() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.terminal
+}
+
+func catalogLeaks(result Result, secret string) bool {
+	paths := append([]string{}, result.Paths...)
+	for _, track := range result.Tracks {
+		paths = append(paths, track.Path, track.Cover)
+	}
+	for _, album := range result.Albums {
+		paths = append(paths, album.Cover)
+	}
+	return pathsLeak(paths, secret)
+}
+
+func catalogCovers(result Result) []string {
+	seen := map[string]struct{}{}
+	var covers []string
+	add := func(path string) {
+		if path == "" {
+			return
+		}
+		if _, ok := seen[path]; ok {
+			return
+		}
+		seen[path] = struct{}{}
+		covers = append(covers, path)
+	}
+	for _, track := range result.Tracks {
+		add(track.Cover)
+	}
+	for _, album := range result.Albums {
+		add(album.Cover)
+	}
+	return covers
 }
 
 func pathsLeak(paths []string, secret string) bool {

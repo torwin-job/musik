@@ -47,6 +47,8 @@ build/
 *.aab
 *.ipa
 player/bin/
+data/plugins/token
+data/plugins/yandex-plugin
 
 # Flutter / Android local state
 # The Flutter application is published as a separate repository.

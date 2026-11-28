@@ -43,6 +43,17 @@
               "input": { "$ref": "#/$defs/searchInput" }
             }
           }
+        },
+        {
+          "if": {
+            "properties": { "action": { "const": "account.auth" } },
+            "required": ["action"]
+          },
+          "then": {
+            "properties": {
+              "input": { "$ref": "#/$defs/authInput" }
+            }
+          }
         }
       ]
     },
@@ -113,7 +124,8 @@
         "result": {
           "oneOf": [
             { "$ref": "#/$defs/importResult" },
-            { "$ref": "#/$defs/searchResult" }
+            { "$ref": "#/$defs/searchResult" },
+            { "$ref": "#/$defs/authResult" }
           ]
         }
       }
@@ -156,8 +168,57 @@
           "minItems": 1,
           "maxItems": 100,
           "items": { "$ref": "#/$defs/relativePath" }
+        },
+        "tracks": {
+          "type": "array",
+          "maxItems": 100,
+          "items": { "$ref": "#/$defs/catalogTrack" }
+        },
+        "albums": {
+          "type": "array",
+          "maxItems": 100,
+          "items": { "$ref": "#/$defs/catalogAlbum" }
         }
       }
+    },
+    "catalogTrack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": { "$ref": "#/$defs/relativePath" },
+        "title": { "$ref": "#/$defs/catalogName" },
+        "artist": { "$ref": "#/$defs/catalogName" },
+        "album": { "$ref": "#/$defs/catalogName" },
+        "album_artist": { "$ref": "#/$defs/catalogName" },
+        "track_number": { "type": "integer", "minimum": 1, "maximum": 999 },
+        "year": { "type": "integer", "minimum": 1000, "maximum": 9999 },
+        "genres": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/catalogName" }
+        },
+        "lyrics": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "synced_lyrics": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "cover": { "$ref": "#/$defs/relativePath" }
+      }
+    },
+    "catalogAlbum": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "artist"],
+      "properties": {
+        "title": { "$ref": "#/$defs/catalogName" },
+        "artist": { "$ref": "#/$defs/catalogName" },
+        "year": { "type": "integer", "minimum": 1000, "maximum": 9999 },
+        "cover": { "$ref": "#/$defs/relativePath" }
+      }
+    },
+    "catalogName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "pattern": "^[^\\x00-\\x1f]+$"
     },
     "searchResult": {
       "type": "object",
@@ -200,7 +261,100 @@
           "minimum": 0,
           "maximum": 864000,
           "description": "Length in seconds, when the plugin knows it."
+        },
+        "album": { "$ref": "#/$defs/catalogName" },
+        "kind": { "type": "string", "enum": ["track", "album", "artist", "playlist"] },
+        "cover": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^[^\\x00-\\x1f]+$",
+          "description": "Artwork address. The host shows it and does not fetch it during search."
         }
+      }
+    },
+    "authInput": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["op"],
+      "properties": {
+        "op": { "type": "string", "enum": ["status", "start", "poll", "submit", "logout"] },
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^[^\\x00-\\x1f]+$",
+          "description": "Opaque continuation from a start result. Hosts keep it out of logs and argv."
+        },
+        "secret": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^[^\\x00-\\x1f]+$",
+          "description": "Credential the user pasted. The plugin stores it. Hosts do not."
+        }
+      }
+    },
+    "authResult": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["op"],
+      "properties": {
+        "op": { "type": "string", "enum": ["status", "start", "poll", "submit", "logout"] },
+        "connected": { "type": "boolean" },
+        "account": { "$ref": "#/$defs/catalogName" },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\x00-\\x1f]+$"
+        },
+        "warning": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "^[^\\x00-\\x1f]+$"
+        },
+        "methods": {
+          "type": "array",
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["device", "secret"] }
+        },
+        "user_code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^\\x00-\\x1f]+$"
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^[^\\x00-\\x1f]+$"
+        },
+        "verification_url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^https://\\S+$"
+        },
+        "interval": { "type": "integer", "minimum": 1, "maximum": 3600 },
+        "expires_in": { "type": "integer", "minimum": 1, "maximum": 86400 },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\x00-\\x1f]+$"
+        },
+        "status": { "type": "string", "enum": ["pending", "authorized", "error"] },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "^[^\\x00-\\x1f]+$"
+        },
+        "ok": { "type": "boolean" }
       }
     },
     "searchInput": {

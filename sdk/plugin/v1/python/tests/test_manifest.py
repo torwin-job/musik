@@ -103,10 +103,15 @@ def test_search_joins_the_intersection_when_import_is_present() -> None:
     assert compatible_capabilities(manifest, describe) == ("library.import_url", "library.search")
 
 
-def test_search_without_import_is_not_active() -> None:
+def test_auth_joins_the_intersection_when_import_is_present() -> None:
+    manifest = parse_manifest(_manifest(capabilities=["library.import_url", "account.auth"]))
+    describe = _describe(capabilities=["account.auth", "library.import_url"])
+    assert compatible_capabilities(manifest, describe) == ("library.import_url", "account.auth")
+
+
+def test_search_without_import_stays_active() -> None:
     manifest = parse_manifest(_manifest(capabilities=["library.search"]))
-    with pytest.raises(ManifestError):
-        compatible_capabilities(manifest, _describe(capabilities=["library.search"]))
+    assert compatible_capabilities(manifest, _describe(capabilities=["library.search"])) == ("library.search",)
 
 
 def test_future_only_plugin_has_no_usable_capability() -> None:

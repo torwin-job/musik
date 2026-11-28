@@ -84,8 +84,12 @@ func (s *Server) handleEnqueueJob(w http.ResponseWriter, r *http.Request) {
 
 // enqueueFullRescan queues the same full_rescan a library rescan starts.
 // The worker scans, embeds, and asks the player to reload when that job finishes.
-func (s *Server) enqueueFullRescan() (int64, error) {
-	queued, err := s.enqueueWorkerJob("full_rescan", fullRescanPayload())
+func (s *Server) enqueueFullRescan(catalog map[string]any) (int64, error) {
+	payload := fullRescanPayload()
+	if len(catalog) > 0 {
+		payload["import_catalog"] = catalog
+	}
+	queued, err := s.enqueueWorkerJob("full_rescan", payload)
 	if err != nil {
 		return 0, err
 	}

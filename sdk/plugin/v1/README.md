@@ -39,7 +39,7 @@ the process value to `/plugins`. See `docs/DEPLOY.md`.
 | `id` | Stable id matching `^[a-z][a-z0-9-]{0,62}$`. |
 | `executable` | Path of the executable. A relative path is resolved from the manifest file's directory. |
 | `protocol` | The exact string `"1"`. |
-| `capabilities` | One or more unique capability names. Protocol v1 defines `library.import_url` and the optional `library.search`. Other well-formed names are preserved. |
+| `capabilities` | One or more unique capability names. Protocol v1 runs `library.import_url`, `library.search`, and `account.auth`. A plugin lists the subset it implements. Other well-formed names are preserved and not invoked. |
 | `name`, `version`, `description` | Optional display fields. |
 
 The host executes the resolved path directly. It does not use a shell.
@@ -62,12 +62,14 @@ The host accepts the plugin when all of the following hold:
 
 - `describe.protocol` and `manifest.protocol` are both `"1"`.
 - `describe.id` equals `manifest.id`.
-- The intersection of the two capability lists contains `library.import_url`.
+- The intersection of the two capability lists contains at least one
+  capability this version can run: `library.import_url`, `library.search`,
+  or `account.auth`.
 
-The plugin stays active when that intersection contains `library.import_url`.
-`library.search` is optional: the host calls it only when the name is in the
-intersection. Capabilities present on only one side, and any other well-formed
-name, stay in the documents and are not invoked.
+The host calls a capability only when the name is in that intersection.
+A plugin may implement any subset. Capabilities present on only one side,
+and any other well-formed name, stay in the documents and are not invoked.
+The host does not recognize plugins by id.
 
 ## JSON Lines session
 
@@ -138,8 +140,53 @@ A successful `library.import_url` result is:
 }
 ```
 
-`paths` contains 1 to 100 library-relative paths of files that exist under
+`paths` contains 1 to 100 library-relative paths of audio files that exist under
 `dest_dir`.
+
+The same result may name the tracks and albums those files belong to. The
+host checks the paths, then the next library scan stores the audio. After that
+scan the host copies this catalog onto the new tracks: tags, lyrics, and cover
+files. Omit `tracks` and `albums` when the files already carry everything.
+
+```json
+{
+  "type": "result",
+  "protocol": "1",
+  "id": "job-1",
+  "result": {
+    "paths": ["imports/example/album/01.mp3"],
+    "tracks": [
+      {
+        "path": "imports/example/album/01.mp3",
+        "title": "Example Track",
+        "artist": "Example Artist",
+        "album": "Example Album",
+        "album_artist": "Example Artist",
+        "track_number": 1,
+        "year": 2020,
+        "genres": ["pop"],
+        "lyrics": "line one\nline two",
+        "synced_lyrics": "[00:01.00] line one",
+        "cover": "imports/example/album/cover.jpg"
+      }
+    ],
+    "albums": [
+      {
+        "title": "Example Album",
+        "artist": "Example Artist",
+        "year": 2020,
+        "cover": "imports/example/album/cover.jpg"
+      }
+    ]
+  }
+}
+```
+
+`tracks[].path` is one of `paths`. `cover` is a JPEG, PNG, or WebP the plugin
+already wrote under `dest_dir`. Lyrics are plain text of at most 8000
+characters and may contain newlines. An album cover is applied to tracks of
+that album that do not have their own cover. A search item may also set
+`kind` (`track`, `album`, `artist`, or `playlist`), `album`, and `cover`.
 
 ### Search
 
@@ -197,6 +244,48 @@ Known codes are `invalid_request`, `protocol_mismatch`, `unsupported_action`,
 `unsupported_url`, `download_failed`, `write_failed`, `cancelled`, and
 `internal`. Any other code that matches `^[a-z][a-z0-9_]{0,63}$` is still a
 failure. Messages are a single line of at most 500 characters (200 on progress).
+
+### Account
+
+`account.auth` is optional. One process handles one `op`: `status`, `start`,
+`poll`, `submit`, or `logout`. The plugin stores every credential itself. The
+host does not write token files, does not put the secret in argv, and drops
+every result field it does not know.
+
+`status` returns `connected`, and may return `account`, `detail`, `warning`,
+and `methods`. `methods` contains `device`, `secret`, or both. `device` means
+the host can call `start` and then `poll`. `secret` means the user can paste
+one credential into `submit`.
+
+```json
+{
+  "type": "request",
+  "protocol": "1",
+  "id": "job-1",
+  "action": "account.auth",
+  "input": { "op": "status" }
+}
+```
+
+```json
+{
+  "type": "result",
+  "protocol": "1",
+  "id": "job-1",
+  "result": {
+    "op": "status",
+    "connected": false,
+    "methods": ["device", "secret"]
+  }
+}
+```
+
+`start` returns `user_code`, an opaque `handle`, an `https` `verification_url`,
+`interval` (seconds, 1 to 3600), and `expires_in` (seconds, 1 to 86400). `poll`
+sends that handle back and returns `status` of `pending`, `authorized`, or
+`error`. `submit` sends `input.secret`. `submit` and `logout` return
+`{"op":"...","ok":true}`. The handle and the secret stay out of logs, stderr,
+and argv. A result that repeats the secret is rejected.
 
 ## Paths and atomic writes
 
@@ -264,7 +353,18 @@ class ExamplePlugin(Plugin):
         if data is None:
             raise PluginError(CODE_UNSUPPORTED_URL, "URL is not supported")
         session.progress(pct=90, phase="write", message="writing")
-        return [session.publish_bytes("track.mp3", data)]
+        audio = session.publish_bytes("track.mp3", data)
+        cover = session.publish_cover("cover.jpg", fetch_cover())  # JPEG, PNG, or WebP bytes
+        session.add_album(title="Example Album", artist="Example Artist", cover=cover)
+        session.add_track(
+            path=audio,
+            title="Example Track",
+            artist="Example Artist",
+            album="Example Album",
+            lyrics="line one\nline two",
+            cover=cover,
+        )
+        return [audio]
 
     def search(self, request, session):
         return [

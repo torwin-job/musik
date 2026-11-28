@@ -78,7 +78,7 @@ func (r *Registry) Rejections() []Rejection {
 }
 
 // Discover scans dirs for manifests, describes each unique executable, and
-// keeps plugins whose usable capabilities include library.import_url.
+// keeps plugins that share at least one capability the host can run.
 // A missing directory is skipped. An id that appears on more than one valid
 // manifest is left inactive.
 func (r *Runner) Discover(ctx context.Context, dirs []string) (*Registry, error) {

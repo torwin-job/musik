@@ -85,22 +85,65 @@
         "type": "object",
         "description": "File measurements and this profile's listening counters. Only on GET /api/tracks/{id}. Fields are omitted when unknown. Rating is the existing like or dislike.",
         "properties": {
-          "format": { "type": "string" },
-          "bitrate": { "type": "integer" },
-          "sample_rate": { "type": "integer" },
-          "channels": { "type": "integer" },
-          "lufs": { "type": "number" },
-          "bpm": { "type": "number" },
-          "key": { "type": "string" },
-          "mode": { "type": "string", "enum": ["major", "minor"] },
-          "year": { "type": "integer" },
-          "duration": { "type": "number" },
-          "genres": { "type": "array", "items": { "type": "string" } },
-          "plays": { "type": "integer" },
-          "finishes": { "type": "integer" },
-          "early_skips": { "type": "integer" },
-          "last_played_at": { "type": "string" },
-          "rating": { "type": "string", "enum": ["like", "dislike"] }
+          "format": {
+            "type": "string"
+          },
+          "bitrate": {
+            "type": "integer"
+          },
+          "sample_rate": {
+            "type": "integer"
+          },
+          "channels": {
+            "type": "integer"
+          },
+          "lufs": {
+            "type": "number"
+          },
+          "bpm": {
+            "type": "number"
+          },
+          "key": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "major",
+              "minor"
+            ]
+          },
+          "year": {
+            "type": "integer"
+          },
+          "duration": {
+            "type": "number"
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "plays": {
+            "type": "integer"
+          },
+          "finishes": {
+            "type": "integer"
+          },
+          "early_skips": {
+            "type": "integer"
+          },
+          "last_played_at": {
+            "type": "string"
+          },
+          "rating": {
+            "type": "string",
+            "enum": [
+              "like",
+              "dislike"
+            ]
+          }
         }
       },
       "PlaybackEvent": {
@@ -527,7 +570,9 @@
       },
       "PluginSearchRequest": {
         "type": "object",
-        "required": ["query"],
+        "required": [
+          "query"
+        ],
         "properties": {
           "query": {
             "type": "string",
@@ -545,10 +590,17 @@
       },
       "PluginSearchItem": {
         "type": "object",
-        "required": ["title", "url"],
+        "required": [
+          "title",
+          "url"
+        ],
         "properties": {
-          "title": { "type": "string" },
-          "artist": { "type": "string" },
+          "title": {
+            "type": "string"
+          },
+          "artist": {
+            "type": "string"
+          },
           "url": {
             "type": "string",
             "description": "Opaque address for a later library.import_url call. The player checks text grammar only."
@@ -557,17 +609,32 @@
             "type": "integer",
             "minimum": 0,
             "description": "Length in seconds, when the plugin knows it."
+          },
+          "album": {
+            "type": "string"
+          },
+          "cover": {
+            "type": "string",
+            "description": "Optional artwork URL from the plugin"
+          },
+          "kind": {
+            "type": "string",
+            "description": "Optional item kind: track, album, artist, playlist"
           }
         }
       },
       "PluginSearchResult": {
         "type": "object",
-        "required": ["items"],
+        "required": [
+          "items"
+        ],
         "properties": {
           "items": {
             "type": "array",
             "maxItems": 20,
-            "items": { "$ref": "#/components/schemas/PluginSearchItem" }
+            "items": {
+              "$ref": "#/components/schemas/PluginSearchItem"
+            }
           }
         }
       },
@@ -637,14 +704,28 @@
                 "maxItems": 100,
                 "items": {
                   "type": "object",
-                  "required": ["title", "status"],
+                  "required": [
+                    "title",
+                    "status"
+                  ],
                   "properties": {
-                    "title": { "type": "string" },
+                    "title": {
+                      "type": "string"
+                    },
                     "status": {
                       "type": "string",
-                      "enum": ["pending", "running", "done", "error"]
+                      "enum": [
+                        "pending",
+                        "running",
+                        "done",
+                        "error"
+                      ]
                     },
-                    "pct": { "type": "number", "minimum": 0, "maximum": 100 }
+                    "pct": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 100
+                    }
                   }
                 }
               }
@@ -814,6 +895,16 @@
         }
       }
     },
+    "/api/library/map": {
+      "get": {
+        "summary": "2D library map (UMAP over CLAP) with mood labels",
+        "responses": {
+          "200": {
+            "description": "{ready, method, updated_at, total, genres, points: [[track_id, x, y, genre, neighbour_ids...]], labels: [{id, name, color, x, y, track_ids}], transitions: [[from_id, to_id, count]] of this profile}"
+          }
+        }
+      }
+    },
     "/api/library/upload": {
       "post": {
         "summary": "Upload audio files into MUSIK_LIBRARY",
@@ -964,7 +1055,10 @@
                   },
                   "proximity": {
                     "type": "string",
-                    "enum": ["closer", "wider"],
+                    "enum": [
+                      "closer",
+                      "wider"
+                    ],
                     "description": "One step tighter or looser on the current radio session. Send session_id."
                   },
                   "session_id": {
@@ -972,8 +1066,17 @@
                   },
                   "station": {
                     "type": "string",
-                    "enum": ["forgotten"],
+                    "enum": [
+                      "forgotten"
+                    ],
                     "description": "forgotten anchors the station on tracks with high finishes and an old last play."
+                  },
+                  "allow_track_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    },
+                    "description": "Hard pool for this radio session. Recommendations stay inside these tracks."
                   }
                 }
               }
@@ -1277,7 +1380,9 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/PluginSearchRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/PluginSearchRequest"
+              }
             }
           }
         },
@@ -1286,7 +1391,9 @@
             "description": "Search items. url is an opaque address for library.import_url.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/PluginSearchResult" }
+                "schema": {
+                  "$ref": "#/components/schemas/PluginSearchResult"
+                }
               }
             }
           },
@@ -1294,7 +1401,9 @@
             "description": "query or limit is invalid",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
@@ -1302,7 +1411,9 @@
             "description": "Plugin not found or library.search is not available",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
@@ -1310,7 +1421,9 @@
             "description": "The plugin failed",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
@@ -1318,7 +1431,9 @@
             "description": "Plugins are unavailable",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
@@ -1326,10 +1441,161 @@
             "description": "The plugin timed out",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           }
+        }
+      }
+    },
+    "/api/plugins/{id}/auth": {
+      "get": {
+        "summary": "Plugin account status",
+        "description": "Admin only. Runs account.auth with op=status when the plugin advertises that capability. The host does not store credentials.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Account status. methods lists device, secret, or both.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["connected", "methods"],
+                  "properties": {
+                    "connected": { "type": "boolean" },
+                    "account": { "type": "string" },
+                    "detail": { "type": "string" },
+                    "warning": { "type": "string" },
+                    "methods": {
+                      "type": "array",
+                      "items": { "type": "string", "enum": ["device", "secret"] }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": { "description": "Plugin missing or account.auth is unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "502": { "description": "The plugin failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "503": { "description": "Plugins are unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "504": { "description": "The plugin timed out", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "delete": {
+        "summary": "Log out of a plugin account",
+        "description": "Admin only. Runs account.auth with op=logout. The plugin deletes its own session.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Logged out" },
+          "404": { "description": "Plugin missing or account.auth is unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "502": { "description": "The plugin failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "504": { "description": "The plugin timed out", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/plugins/{id}/auth/start": {
+      "post": {
+        "summary": "Start plugin device login",
+        "description": "Admin only. Runs account.auth with op=start. handle is an opaque continuation for poll.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Device challenge" },
+          "404": { "description": "Plugin missing or account.auth is unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "502": { "description": "The plugin failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "504": { "description": "The plugin timed out", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/plugins/{id}/auth/poll": {
+      "post": {
+        "summary": "Poll plugin device login",
+        "description": "Admin only. Runs account.auth with op=poll. The handle is not stored.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["handle"],
+                "properties": {
+                  "handle": { "type": "string", "minLength": 1, "maxLength": 4096 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Poll result" },
+          "400": { "description": "handle is invalid", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Plugin missing or account.auth is unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "502": { "description": "The plugin failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "504": { "description": "The plugin timed out", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/plugins/{id}/auth/secret": {
+      "post": {
+        "summary": "Submit a plugin credential",
+        "description": "Admin only. Runs account.auth with op=submit. The secret is not written to disk, logs, or argv. The plugin stores it.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["secret"],
+                "properties": {
+                  "secret": { "type": "string", "minLength": 1, "maxLength": 4096 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Credential accepted" },
+          "400": { "description": "secret is invalid", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Plugin missing or account.auth is unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "502": { "description": "The plugin failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "504": { "description": "The plugin timed out", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
