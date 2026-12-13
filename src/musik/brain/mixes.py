@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -71,44 +72,99 @@ def ensure_mix_generator(item: dict[str, Any]) -> None:
     raise ValueError(f"worker has no generator for mix kind {kind!r}")
 
 
-def _weekday_taste(index: EmbeddingIndex, weekday: int) -> tuple[np.ndarray, str, int]:
-    """Blend global taste with tracks historically played on this weekday."""
-    base, src = _taste_vector(index)
+def _listen_recency(ts: str, now: datetime) -> float:
+    """Last week counts three times, the previous three weeks twice."""
+    try:
+        when = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return 1.0
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    age_days = (now - when).total_seconds() / 86400
+    if age_days <= 7:
+        return 3.0
+    if age_days <= 28:
+        return 2.0
+    return 1.0
+
+
+def _weekday_listen_rows(weekday: int, *, since: str | None) -> list[Any]:
+    window = "AND ts >= :cutoff" if since else ""
+    params: dict[str, Any] = {"weekday": weekday}
+    if since:
+        params["cutoff"] = since
     with connect() as conn:
-        rows = conn.execute(
-            """
-            SELECT track_id, COUNT(*) AS c
+        params["profile"] = conn.profile_id
+        return conn.execute(
+            f"""
+            SELECT track_id, ts
             FROM listening_history
             WHERE profile_id = :profile
               AND weekday = :weekday
+              {window}
               AND action IN ('like', 'finish', 'track_end')
               AND (reason IS NULL OR reason != 'skipped')
-            GROUP BY track_id
-            ORDER BY c DESC
-            LIMIT 40
             """,
-            {"profile": conn.profile_id, "weekday": weekday},
+            params,
         ).fetchall()
+
+
+def _weekday_taste(index: EmbeddingIndex, weekday: int) -> tuple[np.ndarray, str, int, float]:
+    """Blend global taste with this weekday. The last eight weeks outweigh older plays."""
+    base, src = _taste_vector(index)
+    now = datetime.now(timezone.utc)
+    cutoff = (now - timedelta(days=56)).strftime("%Y-%m-%dT%H:%M:%S")
+    rows = _weekday_listen_rows(weekday, since=cutoff)
+    day_weight = 0.65
+    label = f"{src}+weekday_{weekday}_recent"
     if not rows:
-        return base, src, 0
+        rows = _weekday_listen_rows(weekday, since=None)
+        day_weight = 0.45
+        label = f"{src}+weekday_{weekday}"
+    if not rows:
+        return base, src, 0, 0.0
+    weights: dict[int, float] = {}
+    for record in rows:
+        track_id = int(record["track_id"])
+        weights[track_id] = weights.get(track_id, 0.0) + _listen_recency(str(record["ts"]), now)
+    ranked_ids = sorted(weights, key=lambda track_id: (-weights[track_id], track_id))[:40]
     acc = np.zeros(index.dim, dtype=np.float64)
     wsum = 0.0
-    for r in rows:
-        row = index.row_of(int(r["track_id"]))
+    used = 0
+    for track_id in ranked_ids:
+        row = index.row_of(track_id)
         if row is None:
             continue
-        w = float(r["c"])
-        acc += w * index.matrix[row]
-        wsum += w
+        weight = weights[track_id]
+        acc += weight * index.matrix[row]
+        wsum += weight
+        used += 1
     if wsum < 1e-9:
-        return base, src, 0
+        return base, src, 0, 0.0
     day_vec = (acc / wsum).astype(np.float32)
-    n = float(np.linalg.norm(day_vec))
-    if n > 1e-12:
-        day_vec = day_vec / n
-    blended = 0.55 * base + 0.45 * day_vec
+    norm = float(np.linalg.norm(day_vec))
+    if norm > 1e-12:
+        day_vec = day_vec / norm
+    blended = (1.0 - day_weight) * base + day_weight * day_vec
     blended = blended / (np.linalg.norm(blended) + 1e-12)
-    return blended.astype(np.float32), f"{src}+weekday_{weekday}", len(rows)
+    return blended.astype(np.float32), label, used, day_weight
+
+
+def _recent_track_ids(days: int = 7) -> set[int]:
+    """Tracks already heard this week. Shelves recommend around them, not the same files."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, days))).strftime("%Y-%m-%dT%H:%M:%S")
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT track_id
+            FROM listening_history
+            WHERE profile_id = :profile
+              AND ts >= :cutoff
+              AND action IN ('start', 'track_start', 'track_end', 'like', 'finish')
+            """,
+            {"profile": conn.profile_id, "cutoff": cutoff},
+        ).fetchall()
+    return {int(row["track_id"]) for row in rows}
 
 
 def _for_you_forbidden_rows(
@@ -232,7 +288,7 @@ def generate_weekday(
     settings = get_settings()
     explore_ratio = settings.explore_ratio if explore_ratio is None else explore_ratio
     key = kind
-    center, center_src, signal_count = _weekday_taste(index, weekday)
+    center, center_src, signal_count, day_weight = _weekday_taste(index, weekday)
     # Rotate nightly while preserving a deterministic result for the same day.
     seed = int(f"{date.today().strftime('%Y%m%d')}{weekday}")
     rng = np.random.default_rng(seed)
@@ -284,6 +340,7 @@ def generate_weekday(
             "center": center_src,
             "seed": seed,
             "weekday_signals": signal_count,
+            "weekday_blend": day_weight,
             "noise_scale": noise_scale,
             "pack_excluded": len(forbidden),
             "explore_ratio": explore_ratio,
@@ -428,6 +485,67 @@ def _build_contract_mix(
     )
 
 
+def _artist_cap(size: int) -> int:
+    """One artist may take about a quarter of a shelf, and at least three seats."""
+    if size < 1:
+        return 0
+    return max(3, size // 4)
+
+
+def _spread_artists(
+    build: PlaylistBuild,
+    artists: dict[int, str],
+    forbidden: set[int],
+    rebuild,
+) -> None:
+    """Keep one artist to about a quarter of a shelf when a replacement exists."""
+    original = list(build.entries)
+    if len(original) < 4:
+        return
+    cap = _artist_cap(len(original))
+    local: Counter[str] = Counter()
+    kept: list[dict[str, Any]] = []
+    for entry in original:
+        artist = artists.get(int(entry["track_id"]), "")
+        if artist and local[artist] >= cap:
+            continue
+        kept.append(entry)
+        if artist:
+            local[artist] += 1
+    need = len(original) - len(kept)
+    if need > 0:
+        blocked = {artist for artist, count in local.items() if count >= cap}
+        extra = set(forbidden)
+        extra.update(int(entry["track_id"]) for entry in kept)
+        for track_id, artist in artists.items():
+            if artist in blocked:
+                extra.add(track_id)
+        refill = rebuild(extra)
+        for entry in refill.entries:
+            if need <= 0:
+                break
+            track_id = int(entry["track_id"])
+            if any(int(kept_entry["track_id"]) == track_id for kept_entry in kept):
+                continue
+            artist = artists.get(track_id, "")
+            if artist and local[artist] >= cap:
+                continue
+            kept.append(entry)
+            if artist:
+                local[artist] += 1
+            need -= 1
+    if len(kept) < len(original):
+        have = {int(entry["track_id"]) for entry in kept}
+        for entry in original:
+            if len(kept) >= len(original):
+                break
+            if int(entry["track_id"]) not in have:
+                kept.append(entry)
+                have.add(int(entry["track_id"]))
+    build.entries = kept
+    build.meta["artist_cap"] = cap
+
+
 def generate_mix_pack(
     *,
     daily_size: int = 30,
@@ -435,38 +553,50 @@ def generate_mix_pack(
     weekday_size: int = 30,
     weekly_size: int = 50,
     new_size: int = 25,
-    reserve_prefix: int = 10,
+    reserve_prefix: int | None = None,
     mixes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Build and persist the shelves in the player mix contract."""
+    """Build and persist the shelves in the player mix contract.
+
+    Tracks already placed in this pack are not offered again. ``reserve_prefix``
+    keeps the older behaviour of protecting only the head of each shelf.
+    """
     contract = resolve_mix_contract(mixes)
     for item in contract:
         ensure_mix_generator(item)
 
+    index = load_index()
+    artists = {
+        int(meta["id"]): (meta.get("artist") or "").strip().lower()
+        for meta in index.meta
+    }
     results: dict[str, Any] = {}
     reserved: set[int] = set(blocked_track_ids())
+    recent = _recent_track_ids(7)
+    reserved.update(recent)
     weekdays: list[dict[str, Any]] = []
+    reserve_all = reserve_prefix is None
 
-    def reserve(build: PlaylistBuild) -> None:
-        reserved.update(
-            int(entry["track_id"])
-            for entry in build.entries[: max(1, reserve_prefix)]
-        )
+    def take(build: PlaylistBuild) -> None:
+        entries = build.entries if reserve_all else build.entries[: max(1, reserve_prefix or 1)]
+        reserved.update(int(entry["track_id"]) for entry in entries)
 
     for item in contract:
         kind = str(item["kind"])
-        build = _build_contract_mix(
-            item,
-            size=_mix_size(
-                kind,
-                daily_size=daily_size,
-                for_you_size=for_you_size,
-                weekday_size=weekday_size,
-                weekly_size=weekly_size,
-                new_size=new_size,
-            ),
-            forbidden=reserved,
+        size = _mix_size(
+            kind,
+            daily_size=daily_size,
+            for_you_size=for_you_size,
+            weekday_size=weekday_size,
+            weekly_size=weekly_size,
+            new_size=new_size,
         )
+
+        def rebuild(extra: set[int], item: dict[str, Any] = item, size: int = size) -> PlaylistBuild:
+            return _build_contract_mix(item, size=size, forbidden=extra)
+
+        build = rebuild(set(reserved))
+        _spread_artists(build, artists, set(reserved), rebuild)
         if kind == "new_releases":
             playlist_id = build.persist() if build.entries else None
             results["new_releases"] = {
@@ -481,11 +611,12 @@ def generate_mix_pack(
         else:
             playlist_id = build.persist()
             results[kind] = {"id": playlist_id, "name": build.name, "n": len(build.entries)}
-        reserve(build)
+        take(build)
 
     results["weekdays"] = weekdays
-    results["reserved_prefix"] = max(1, reserve_prefix)
+    results["reserved_prefix"] = None if reserve_all else max(1, reserve_prefix or 1)
     results["reserved_tracks"] = len(reserved)
+    results["recent_excluded"] = len(recent)
     results["generated_at"] = utcnow()
     return results
 

@@ -206,3 +206,58 @@ def test_mix_pack_has_distinct_shelf_openings_without_weekday_history(
     assert weekday_meta is not None
     assert json.loads(weekday_meta["meta_json"])["weekday_signals"] == 0
     get_settings.cache_clear()
+
+
+def test_mix_pack_keeps_shelves_disjoint_and_uses_this_week(monkeypatch, tmp_path, test_database) -> None:
+    test_database(tmp_path / "musik.db")
+    monkeypatch.setenv("MUSIK_DATA_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    init_db()
+    index = _catalog(180)
+    monkeypatch.setattr(mixes, "load_index", lambda: index)
+    monkeypatch.setattr(generators, "load_index", lambda: index)
+    _insert_tracks(index)
+    _save_online_taste(index.matrix[:20].mean(axis=0))
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO listening_history(track_id, ts, source, action, reason, weekday, profile_id)
+            VALUES (1, :now, 'week', 'track_end', 'completed', 0, :profile)
+            """,
+            {"now": utcnow(), "profile": conn.profile_id},
+        )
+
+    mixes.generate_mix_pack(
+        daily_size=8,
+        for_you_size=8,
+        weekday_size=8,
+        weekly_size=8,
+        new_size=8,
+    )
+
+    kinds = [
+        str(item["kind"])
+        for item in mixes.load_mix_contract()
+        if item.get("source") == "generated"
+    ]
+    seen: set[int] = set()
+    for kind in kinds:
+        playlist = latest_playlist(kind)
+        assert playlist is not None
+        ids = [int(track["track_id"]) for track in playlist["tracks"]]
+        assert len(ids) == 8
+        assert seen.isdisjoint(ids)
+        seen.update(ids)
+        counts: dict[str, int] = {}
+        for track_id in ids:
+            artist = index.meta[track_id - 1]["artist"]
+            counts[artist] = counts.get(artist, 0) + 1
+        assert max(counts.values()) <= 3
+    assert 1 not in seen
+
+    monday = latest_playlist("weekday_mon")
+    assert monday is not None
+    meta = json.loads(monday["meta_json"])
+    assert meta["weekday_signals"] >= 1
+    assert meta["weekday_blend"] == 0.65
+    get_settings.cache_clear()
