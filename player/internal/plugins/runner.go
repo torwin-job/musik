@@ -306,9 +306,9 @@ func (r *Runner) wait(ctx context.Context, proc *running, secret string, readStd
 	}()
 
 	exit, cause = supervise(procCtx, proc.cmd, r.limits.KillGrace, session.reason)
+	wg.Wait()
 	_ = proc.stdout.Close()
 	_ = proc.stderr.Close()
-	wg.Wait()
 	return <-stderrC, exit, cause
 }
 
@@ -358,18 +358,21 @@ func signalFailure(pluginID, jobID string, cause error) *Failure {
 }
 
 func interpretRun(plugin Plugin, job ImportJob, library, dest string, collected *outcome, stderr string, exit int, cause error) (ImportResult, error) {
-	result, pluginMsg, proto, handler := collected.snapshot()
+	result, pluginMsg, proto, handler, why := collected.snapshot()
 	fail := func(code, message string, cause error) *Failure {
 		return &Failure{
 			Code: code, Message: message, PluginID: plugin.ID, JobID: job.ID,
 			ExitCode: exit, Stderr: stderr, cause: cause,
 		}
 	}
+	if why == "" {
+		why = "plugin protocol is invalid"
+	}
 	if handler {
 		return ImportResult{}, fail(CodeInternal, "progress handler failed", nil)
 	}
 	if errors.Is(cause, errProtocolStop) || (cause == nil && proto) {
-		return ImportResult{}, fail(CodeInternal, "plugin protocol is invalid", nil)
+		return ImportResult{}, fail(CodeInternal, why, nil)
 	}
 	if errors.Is(cause, context.DeadlineExceeded) {
 		return ImportResult{}, fail(CodeInternal, "plugin timed out", cause)
@@ -438,13 +441,21 @@ type outcome struct {
 	result   *Result
 	plugin   *ErrorMessage
 	proto    bool
+	why      string
 	handler  bool
 	terminal bool
 }
 
 func (o *outcome) setProto() {
+	o.setReason("plugin protocol is invalid")
+}
+
+func (o *outcome) setReason(why string) {
 	o.mu.Lock()
 	o.proto = true
+	if o.why == "" {
+		o.why = why
+	}
 	o.mu.Unlock()
 }
 
@@ -484,10 +495,10 @@ func (o *outcome) done() bool {
 	return o.terminal
 }
 
-func (o *outcome) snapshot() (result *Result, plugin *ErrorMessage, proto, handler bool) {
+func (o *outcome) snapshot() (result *Result, plugin *ErrorMessage, proto, handler bool, why string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.result, o.plugin, o.proto, o.handler
+	return o.result, o.plugin, o.proto, o.handler, o.why
 }
 
 type stopSession struct {
@@ -527,32 +538,32 @@ func readRunStdout(r io.Reader, job ImportJob, parent context.Context, out *outc
 				return
 			}
 			if parent.Err() == nil {
-				out.setProto()
+				out.setReason("plugin output ended early")
 				abort(errProtocolStop)
 			}
 			return
 		}
 		if len(bytes.TrimSpace(line)) == 0 {
-			out.setProto()
+			out.setReason("plugin wrote an empty line")
 			abort(errProtocolStop)
 			return
 		}
 		payload, err := decodeObject(line)
 		if err != nil {
-			out.setProto()
+			out.setReason("plugin wrote invalid json")
 			abort(errProtocolStop)
 			return
 		}
 		switch payload["type"] {
 		case "progress":
 			if out.done() {
-				out.setProto()
+				out.setReason("plugin wrote after the result")
 				abort(errProtocolStop)
 				return
 			}
 			progress, err := ParseProgress(payload)
 			if err != nil || progress.ID != job.ID {
-				out.setProto()
+				out.setReason("plugin progress does not match the request")
 				abort(errProtocolStop)
 				return
 			}
@@ -563,12 +574,23 @@ func readRunStdout(r io.Reader, job ImportJob, parent context.Context, out *outc
 			}
 		case "result":
 			result, err := ParseResult(payload)
-			if err != nil || result.ID != job.ID || catalogLeaks(result, job.URL) {
-				out.setProto()
+			if err != nil {
+				out.setReason(err.Error())
+				abort(errProtocolStop)
+				return
+			}
+			if result.ID != job.ID {
+				out.setReason("plugin result id does not match")
+				abort(errProtocolStop)
+				return
+			}
+			if catalogLeaks(result, job.URL) {
+				out.setReason("plugin result leaked the import url")
 				abort(errProtocolStop)
 				return
 			}
 			if !out.setResult(result) {
+				out.setReason("plugin wrote two results")
 				abort(errProtocolStop)
 				return
 			}

@@ -40,18 +40,33 @@ func startProcess(executable, arg, secret string, grace time.Duration) (*running
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	// Own the pipes. StdoutPipe's read end is closed by Cmd.Wait as soon as
+	// the process exits, which drops a result line still waiting to be read.
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
+	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
 		return nil, err
 	}
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
 	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		_ = stderrR.Close()
+		_ = stderrW.Close()
 		return nil, err
 	}
-	return &running{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
+	return &running{cmd: cmd, stdin: stdin, stdout: stdoutR, stderr: stderrR}, nil
 }
 
 func childEnv(secret string) []string {

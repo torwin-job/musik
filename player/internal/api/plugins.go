@@ -187,6 +187,11 @@ func writePluginSearchErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, context.DeadlineExceeded):
 		writeErr(w, http.StatusGatewayTimeout, "plugin_timeout", "search timed out")
 	default:
+		var failure *plugins.Failure
+		if errors.As(err, &failure) && failure.Message != "" {
+			writeErr(w, http.StatusBadGateway, "plugin_search", failure.Message)
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "plugin_search", "search failed")
 	}
 }

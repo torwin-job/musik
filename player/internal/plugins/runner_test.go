@@ -77,6 +77,33 @@ raise SystemExit(0)
 	}
 }
 
+func TestImportURLKeepsResultWhileProgressRuns(t *testing.T) {
+	dir := t.TempDir()
+	library := t.TempDir()
+	script := writeScript(t, dir, "plugin", runPlugin("example", `
+lib = pathlib.Path(req["input"]["library"])
+dest = req["input"]["dest_dir"]
+final = lib.joinpath(*dest.split("/"), "track.flac")
+final.parent.mkdir(parents=True, exist_ok=True)
+final.write_bytes(b"audio")
+emit({"type": "progress", "protocol": "1", "id": req["id"], "progress": {"pct": 100, "phase": "write", "message": "done"}})
+emit({"type": "result", "protocol": "1", "id": req["id"], "result": {"paths": [dest + "/track.flac"]}})
+raise SystemExit(0)
+`))
+	result, err := NewRunner(testLimits()).ImportURL(context.Background(), examplePlugin(script), ImportJob{
+		ID: "job-1", URL: "https://example.invalid/track", Library: library,
+		OnProgress: func(Progress) {
+			time.Sleep(200 * time.Millisecond)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Paths) != 1 || result.Paths[0] != "imports/example/track.flac" {
+		t.Fatalf("paths = %#v", result.Paths)
+	}
+}
+
 func TestImportURLPluginErrorIsRedacted(t *testing.T) {
 	dir := t.TempDir()
 	library := t.TempDir()
@@ -110,7 +137,7 @@ func TestImportURLProtocolFailures(t *testing.T) {
 	}{
 		{name: "no result", body: "raise SystemExit(0)\n", message: "plugin exited without a result"},
 		{name: "exit 2", body: "sys.stderr.write('unusable')\nraise SystemExit(2)\n", message: "plugin configuration is unusable"},
-		{name: "bad json", body: "sys.stdout.write('not-json\\n')\nraise SystemExit(0)\n", message: "plugin protocol is invalid"},
+		{name: "bad json", body: "sys.stdout.write('not-json\\n')\nraise SystemExit(0)\n", message: "plugin wrote invalid json"},
 		{name: "wrong id", body: `
 lib = pathlib.Path(req["input"]["library"])
 dest = req["input"]["dest_dir"]
@@ -119,7 +146,7 @@ final.parent.mkdir(parents=True, exist_ok=True)
 final.write_bytes(b"audio")
 emit({"type": "result", "protocol": "1", "id": "other", "result": {"paths": [dest + "/track.flac"]}})
 raise SystemExit(0)
-`, message: "plugin protocol is invalid"},
+`, message: "plugin result id does not match"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -320,7 +347,7 @@ raise SystemExit(0)
 	_, err := NewRunner(limits).ImportURL(context.Background(), examplePlugin(script), ImportJob{
 		ID: "job-1", URL: "https://example.invalid/track", Library: t.TempDir(),
 	})
-	if err == nil || err.Error() != "plugin protocol is invalid" {
+	if err == nil || err.Error() != "plugin output ended early" {
 		t.Fatalf("err = %v", err)
 	}
 }

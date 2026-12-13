@@ -133,6 +133,21 @@ func TestProgressViewKeepsEachTrackAndRedactsTheURL(t *testing.T) {
 	}
 }
 
+func TestYandexImportPath(t *testing.T) {
+	const path = "imports/yandex/LOUNA/Мы - это LOUNA (2013)/01. Мы - это LOUNA.flac"
+	raw := `{"type":"result","protocol":"1","id":"10","result":{"paths":["` + path + `"]}}`
+	result, err := ParseResult(mustObject(t, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Paths) != 1 || result.Paths[0] != path {
+		t.Fatalf("paths = %#v", result.Paths)
+	}
+	if !validRelativePath(path) {
+		t.Fatal("path rejected")
+	}
+}
+
 func TestProgressAndResultValidation(t *testing.T) {
 	if _, err := ParseProgress(mustObject(t, `{"type":"progress","protocol":"1","id":"job-1","progress":{}}`)); err == nil {
 		t.Fatal("empty progress accepted")

@@ -385,10 +385,27 @@ func TestListeningMemoryAndEmptyForgottenStation(t *testing.T) {
 			Day    int   `json:"day"`
 			Tracks []any `json:"tracks"`
 		} `json:"on_this_day"`
+		Month struct {
+			Year        int `json:"year"`
+			Month       int `json:"month"`
+			Plays       int `json:"plays"`
+			ListenedSec int `json:"listened_sec"`
+			Duration    struct {
+				Days    int `json:"days"`
+				Hours   int `json:"hours"`
+				Minutes int `json:"minutes"`
+				Seconds int `json:"seconds"`
+			} `json:"duration"`
+			Dayparts  []any `json:"dayparts"`
+			Weekdays  []any `json:"weekdays"`
+			TopByTime []any `json:"top_by_time"`
+		} `json:"month"`
 		Year struct {
-			Year   int   `json:"year"`
-			Plays  int   `json:"plays"`
-			Tracks []any `json:"top_tracks"`
+			Year      int   `json:"year"`
+			Plays     int   `json:"plays"`
+			Tracks    []any `json:"top_tracks"`
+			Weekdays  []any `json:"weekdays"`
+			TopByTime []any `json:"top_by_time"`
 		} `json:"year"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &mem); err != nil {
@@ -398,8 +415,12 @@ func TestListeningMemoryAndEmptyForgottenStation(t *testing.T) {
 	if mem.OnThisDay.Month != int(now.Month()) || mem.OnThisDay.Day != now.Day() || mem.OnThisDay.Tracks == nil {
 		t.Fatalf("on this day = %+v", mem.OnThisDay)
 	}
-	if mem.Year.Year != now.Year() || mem.Year.Plays != 0 || mem.Year.Tracks == nil {
+	if mem.Year.Year != now.Year() || mem.Year.Plays != 0 || mem.Year.Tracks == nil || mem.Year.Weekdays == nil || len(mem.Year.Weekdays) != 7 || mem.Year.TopByTime == nil {
 		t.Fatalf("year = %+v", mem.Year)
+	}
+	if mem.Month.Year != now.Year() || mem.Month.Month != int(now.Month()) || mem.Month.Plays != 0 || mem.Month.ListenedSec != 0 ||
+		mem.Month.Duration.Days != 0 || mem.Month.Dayparts == nil || mem.Month.TopByTime == nil || len(mem.Month.Weekdays) != 7 {
+		t.Fatalf("month = %+v", mem.Month)
 	}
 	rec = serve(server, jsonReq("POST", "/api/radio/start", `{"station":"forgotten"}`))
 	if rec.Code != http.StatusConflict {
