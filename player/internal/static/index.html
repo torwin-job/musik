@@ -38,7 +38,7 @@
   <title>musik</title>
   <link rel="stylesheet" href="/fonts.css" />
   <link rel="stylesheet" href="/themes/base.css" />
-  <link rel="stylesheet" href="/style.css?v=auth1" />
+  <link rel="stylesheet" href="/style.css?v=yandex9" />
   <script>
     (function () {
       try {
@@ -68,7 +68,21 @@
   <div class="shell" id="app-shell">
     <header class="top">
       <div class="brand-block">
-        <div class="brand">musik</div>
+        <div class="brand">
+          <button type="button" class="recap-ring" id="btn-recap" hidden aria-label="Итоги месяца">
+            <span class="recap-ring-core">
+              <img class="recap-ring-art" alt="">
+              <span class="recap-ring-label" id="recap-ring-mon">—</span>
+            </span>
+          </button>
+          <button type="button" class="recap-ring" id="btn-recap-year" hidden aria-label="Итоги года">
+            <span class="recap-ring-core">
+              <img class="recap-ring-art" alt="">
+              <span class="recap-ring-label" id="recap-ring-year">год</span>
+            </span>
+          </button>
+          musik
+        </div>
         <p class="tagline" id="maturity">твой локальный микс</p>
       </div>
       <nav class="tabs" aria-label="Разделы">
@@ -296,6 +310,9 @@
             </div>
             <div class="fav-extra">
               <button type="button" class="chip queue-open" id="btn-queue-open" hidden>Дальше в радио</button>
+              <button type="button" class="chip" id="btn-track-loop" hidden aria-pressed="false">повтор трека</button>
+              <button type="button" class="chip" id="btn-list-loop" hidden aria-pressed="false">повтор списка</button>
+              <button type="button" class="chip" id="btn-list-restart" hidden>с начала</button>
               <button type="button" class="chip" id="btn-radio-closer" hidden>ближе</button>
               <button type="button" class="chip" id="btn-radio-wider" hidden>шире</button>
               <button type="button" class="chip" id="btn-fav-artist">любимый артист</button>
@@ -783,6 +800,19 @@
     </div>
   </div>
   <div id="toast" class="toast" hidden></div>
-  <script src="/app.js?v=switch1"></script>
+  <div id="recap-story" class="recap-story" hidden>
+    <div class="recap-story-card" role="dialog" aria-modal="true" aria-labelledby="recap-kicker">
+      <div class="recap-art" id="recap-art"></div>
+      <div class="recap-shade"></div>
+      <div class="recap-pause" aria-hidden="true"><span>❚❚</span></div>
+      <div class="recap-bars" id="recap-bars"></div>
+      <button type="button" class="recap-close" id="recap-close">закрыть</button>
+      <button type="button" class="recap-hit recap-hit-prev" id="recap-prev" aria-label="Предыдущий кадр"></button>
+      <button type="button" class="recap-hit recap-hit-next" id="recap-next" aria-label="Следующий кадр"></button>
+      <div class="recap-slide" id="recap-slide"></div>
+      <div class="recap-actions" id="recap-actions"></div>
+    </div>
+  </div>
+  <script src="/app.js?v=yandex9"></script>
 </body>
 </html>

@@ -54,6 +54,22 @@ func (d Dialect) MonthDayUTC(column string) string {
 	return "substr(" + column + ", 6, 5)"
 }
 
+// MonthNumUTC is the calendar month (1–12) of an ISO-8601 timestamp stored as text.
+func (d Dialect) MonthNumUTC(column string) string {
+	if d == Postgres {
+		return "CAST(substring(" + column + " from 6 for 2) AS INTEGER)"
+	}
+	return "CAST(substr(" + column + ", 6, 2) AS INTEGER)"
+}
+
+// DayNumUTC is the calendar day of month (1–31) of an ISO-8601 timestamp stored as text.
+func (d Dialect) DayNumUTC(column string) string {
+	if d == Postgres {
+		return "CAST(substring(" + column + " from 9 for 2) AS INTEGER)"
+	}
+	return "CAST(substr(" + column + ", 9, 2) AS INTEGER)"
+}
+
 // YearUTC is the four-digit year of an ISO-8601 timestamp stored as text.
 func (d Dialect) YearUTC(column string) string {
 	if d == Postgres {

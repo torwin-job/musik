@@ -446,6 +446,9 @@ input[type="range"]::-webkit-slider-thumb { background: var(--accent); box-shado
 .lib-tile strong, .lib-tile > span { width: 100%; min-width: 0; overflow-wrap: anywhere; }
 .lib-tile strong { font-size: 14px; line-height: 1.4; }
 .lib-tile .mix-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; padding-top: 8px; width: 100%; }
+.lib-tile .tile-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; width: 100%; }
+.lib-tile .tile-act { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 6px 10px; border-radius: 999px; background: var(--rd-container); color: var(--fg); font: 600 13px/1.4 inherit; }
+.lib-tile .tile-act:hover { background: var(--accent); color: var(--accent-ink, #1c140f); }
 .lib-tile .tile-pl { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; margin: 0; min-height: 36px; padding: 6px 10px; line-height: 1.4; white-space: nowrap; }
 @media (max-width: 420px) {
  .lib-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }

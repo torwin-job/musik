@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"time"
 )
@@ -103,17 +104,133 @@ type OnThisDay struct {
 	Tracks []ListenHit `json:"tracks"`
 }
 
-// YearInMusic is a short summary of the current calendar year from listening_history.
+// ListenDuration is listened_sec split into a clock: whole days, then the
+// remainder as hours, minutes and seconds. It is not a count of calendar days.
+type ListenDuration struct {
+	Days    int `json:"days"`
+	Hours   int `json:"hours"`
+	Minutes int `json:"minutes"`
+	Seconds int `json:"seconds"`
+}
+
+// DaypartListen is listened time in one part of the day.
+// Daypart is morning, afternoon, evening, night, or unknown when the row
+// was stored without one.
+type DaypartListen struct {
+	Daypart     string `json:"daypart"`
+	ListenedSec int    `json:"listened_sec"`
+}
+
+// WeekdayListen is listened time for one weekday.
+// Weekday matches listening_history: 0 is Monday, 6 is Sunday.
+type WeekdayListen struct {
+	Weekday     int `json:"weekday"`
+	ListenedSec int `json:"listened_sec"`
+}
+
+// BusiestDay is the UTC calendar date with the most listened seconds.
+type BusiestDay struct {
+	Date        string `json:"date"`
+	ListenedSec int    `json:"listened_sec"`
+}
+
+// TimeHit is a track ranked by listened seconds, not by how often it started.
+type TimeHit struct {
+	TrackID     int64  `json:"track_id"`
+	Title       string `json:"title"`
+	Artist      string `json:"artist"`
+	ListenedSec int    `json:"listened_sec"`
+}
+
+// GenreListen is one genre ranked by how often its tracks were started.
+type GenreListen struct {
+	Genre string `json:"genre"`
+	Plays int    `json:"plays"`
+}
+
+// MonthListen is listened time in one calendar month. Month is 1–12, UTC.
+type MonthListen struct {
+	Month       int `json:"month"`
+	ListenedSec int `json:"listened_sec"`
+}
+
+// TastePole is the top artist and genre in one slice of the window.
+type TastePole struct {
+	Month   int    `json:"month,omitempty"`
+	Label   string `json:"label,omitempty"`
+	Artist  string `json:"artist,omitempty"`
+	Genre   string `json:"genre,omitempty"`
+	TrackID int64  `json:"track_id,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Plays   int    `json:"plays,omitempty"`
+}
+
+// TasteShift is how the top artist and genre moved from the start of the
+// window to the end. Year uses calendar months; month uses the first and
+// second halves.
+type TasteShift struct {
+	From TastePole `json:"from"`
+	To   TastePole `json:"to"`
+	Held bool      `json:"held,omitempty"`
+}
+
+// RareListen is an artist played in the window who has the smallest catalog,
+// other than the artist who was started the most.
+type RareListen struct {
+	Artist         string `json:"artist"`
+	Plays          int    `json:"plays"`
+	CatalogTracks  int    `json:"catalog_tracks"`
+	TrackID        int64  `json:"track_id,omitempty"`
+	Title          string `json:"title,omitempty"`
+}
+
+// PeriodListening is one closed calendar window of listening_history.
+type PeriodListening struct {
+	WeeklyListening
+	Skips           int             `json:"skips"`
+	Duration        ListenDuration  `json:"duration"`
+	ActiveDays      int             `json:"active_days"`
+	DistinctTracks  int             `json:"distinct_tracks"`
+	DistinctArtists int             `json:"distinct_artists"`
+	TopByTime       []TimeHit       `json:"top_by_time"`
+	TopGenres       []GenreListen   `json:"top_genres"`
+	Dayparts        []DaypartListen `json:"dayparts"`
+	Weekdays        []WeekdayListen `json:"weekdays"`
+	BusiestDay      *BusiestDay     `json:"busiest_day,omitempty"`
+	// Opener is the first track started in the window.
+	Opener *ListenHit `json:"opener,omitempty"`
+	// Rare is a played artist with few tracks in the library.
+	Rare *RareListen `json:"rare,omitempty"`
+	// Discoveries are artists whose first start falls inside the window.
+	Discoveries []ListenHit `json:"discoveries"`
+	// Playlist is the window ranked by starts, capped at 50. Filled for the
+	// month and the year, not for the rolling week.
+	Playlist []ListenHit `json:"playlist,omitempty"`
+	// Months is listened time by calendar month. Filled for the year only.
+	Months []MonthListen `json:"months,omitempty"`
+	// Taste is how the top artist and genre moved across the window.
+	Taste *TasteShift `json:"taste,omitempty"`
+}
+
+// MonthInMusic is the current calendar month in UTC.
+type MonthInMusic struct {
+	Year  int `json:"year"`
+	Month int `json:"month"`
+	PeriodListening
+}
+
+// YearInMusic is the current calendar year in UTC.
 type YearInMusic struct {
 	Year int `json:"year"`
-	WeeklyListening
+	PeriodListening
 }
 
 // ListeningMemory is the human history next to the weekly screen:
-// this calendar day in past years, and the year so far.
+// this calendar day in past years, the current month, and the year so far.
 type ListeningMemory struct {
-	OnThisDay OnThisDay   `json:"on_this_day"`
-	Year      YearInMusic `json:"year"`
+	OnThisDay OnThisDay    `json:"on_this_day"`
+	Month     MonthInMusic `json:"month"`
+	Year      YearInMusic  `json:"year"`
 }
 
 func (s *Store) WeeklyMetrics() (Metrics, error) {
@@ -125,8 +242,10 @@ func (s *Store) WeeklyMetrics() (Metrics, error) {
 	return metrics, err
 }
 
-// ListeningMemory reads on-this-day and the current year from listening_history.
-// now selects the calendar day and year; pass UTC to match stored timestamps.
+// ListeningMemory reads on-this-day, the current month and the current year
+// from listening_history. now selects the calendar day; pass UTC to match
+// stored timestamps. Month and year boundaries are UTC, the same clock that
+// writes ts and daypart.
 func (s *Store) ListeningMemory(now time.Time) (ListeningMemory, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -136,6 +255,8 @@ func (s *Store) ListeningMemory(now time.Time) (ListeningMemory, error) {
 	mem.OnThisDay.Month = int(now.Month())
 	mem.OnThisDay.Day = now.Day()
 	mem.OnThisDay.Tracks = []ListenHit{}
+	mem.Month.Year = now.Year()
+	mem.Month.Month = int(now.Month())
 	mem.Year.Year = now.Year()
 	var err error
 	mem.OnThisDay.Tracks, err = s.onThisDay(now)
@@ -145,9 +266,64 @@ func (s *Store) ListeningMemory(now time.Time) (ListeningMemory, error) {
 	if mem.OnThisDay.Tracks == nil {
 		mem.OnThisDay.Tracks = []ListenHit{}
 	}
-	yearStart := time.Date(now.Year(), 1, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
-	mem.Year.WeeklyListening, err = s.listeningSince(yearStart, 5)
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	yearStart := time.Date(now.Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
+	mem.Month.PeriodListening, err = s.listeningBetween(
+		monthStart.Format(time.RFC3339), monthStart.AddDate(0, 1, 0).Format(time.RFC3339), 5,
+	)
+	if err != nil {
+		return mem, err
+	}
+	yearEnd := yearStart.AddDate(1, 0, 0)
+	mem.Year.PeriodListening, err = s.listeningBetween(
+		yearStart.Format(time.RFC3339), yearEnd.Format(time.RFC3339), 5,
+	)
+	if err != nil {
+		return mem, err
+	}
+	mem.Month.Playlist, err = s.rankedStarts(
+		monthStart.Format(time.RFC3339), monthStart.AddDate(0, 1, 0).Format(time.RFC3339), 50,
+	)
+	if err != nil {
+		return mem, err
+	}
+	mem.Year.Playlist, err = s.rankedStarts(
+		yearStart.Format(time.RFC3339), yearEnd.Format(time.RFC3339), 50,
+	)
+	if err != nil {
+		return mem, err
+	}
+	mem.Year.Months, err = s.listenMonths(yearStart.Format(time.RFC3339), yearEnd.Format(time.RFC3339))
+	if err != nil {
+		return mem, err
+	}
+	mem.Month.Rare, mem.Month.Discoveries, err = s.periodFinds(
+		monthStart.Format(time.RFC3339), monthStart.AddDate(0, 1, 0).Format(time.RFC3339), topArtist(mem.Month.TopArtists),
+	)
+	if err != nil {
+		return mem, err
+	}
+	mem.Year.Rare, mem.Year.Discoveries, err = s.periodFinds(
+		yearStart.Format(time.RFC3339), yearEnd.Format(time.RFC3339), topArtist(mem.Year.TopArtists),
+	)
+	if err != nil {
+		return mem, err
+	}
+	mem.Month.Taste, err = s.tasteShift(
+		monthStart.Format(time.RFC3339), monthStart.AddDate(0, 1, 0).Format(time.RFC3339), false,
+	)
+	if err != nil {
+		return mem, err
+	}
+	mem.Year.Taste, err = s.tasteShift(yearStart.Format(time.RFC3339), yearEnd.Format(time.RFC3339), true)
 	return mem, err
+}
+
+func topArtist(artists []ArtistCount) string {
+	if len(artists) == 0 {
+		return ""
+	}
+	return artists[0].Artist
 }
 
 func (s *Store) onThisDay(now time.Time) ([]ListenHit, error) {
@@ -179,40 +355,70 @@ func (s *Store) weeklyListening(days int) (WeeklyListening, error) {
 }
 
 func (s *Store) listeningSince(cutoff string, limit int) (WeeklyListening, error) {
-	var out WeeklyListening
+	period, err := s.listeningBetween(cutoff, "", limit)
+	return period.WeeklyListening, err
+}
+
+// listeningBetween sums one profile's history in [start, end). An empty end
+// leaves the window open, which is the rolling week. Time comes from track_end
+// and skip; a start with no close adds a play and an active day, not seconds.
+func (s *Store) listeningBetween(start, end string, limit int) (PeriodListening, error) {
+	var out PeriodListening
 	out.TopTracks = []ListenHit{}
 	out.TopArtists = []ArtistCount{}
+	out.TopByTime = []TimeHit{}
+	out.TopGenres = []GenreListen{}
+	out.Dayparts = []DaypartListen{}
+	out.Weekdays = make([]WeekdayListen, 7)
+	for i := range out.Weekdays {
+		out.Weekdays[i].Weekday = i
+	}
 	if limit < 1 {
 		limit = 8
 	}
+	where, args := listenWindow(s.ProfileID, start, end)
+	day := s.Dialect.DateUTC("h.ts")
 	var listened float64
 	err := s.DB.QueryRow(`
-SELECT COALESCE(SUM(CASE WHEN action IN ('track_end','skip') THEN listened_sec END), 0),
-       COUNT(CASE WHEN action = 'track_start' THEN 1 END),
-       COUNT(CASE WHEN action = 'track_end' AND (
-         reason = 'completed' OR (duration_sec > 0 AND listened_sec >= duration_sec * 0.8)
-       ) THEN 1 END)
-FROM listening_history
-WHERE profile_id = ? AND ts >= ?`, s.ProfileID, cutoff).Scan(&listened, &out.Plays, &out.Finishes)
+SELECT COALESCE(SUM(CASE WHEN h.action IN ('track_end','skip') THEN h.listened_sec END), 0),
+       COUNT(CASE WHEN h.action = 'track_start' THEN 1 END),
+       COUNT(CASE WHEN h.action = 'track_end' AND (
+         h.reason = 'completed' OR (h.duration_sec > 0 AND h.listened_sec >= h.duration_sec * 0.8)
+       ) THEN 1 END),
+       COUNT(CASE WHEN h.action = 'skip' THEN 1 END),
+       COUNT(DISTINCT CASE WHEN h.action = 'track_start' THEN h.track_id END),
+       COUNT(DISTINCT CASE WHEN h.action = 'track_start' THEN `+day+` END)
+FROM listening_history h
+WHERE `+where, args...).Scan(
+		&listened, &out.Plays, &out.Finishes, &out.Skips, &out.DistinctTracks, &out.ActiveDays,
+	)
 	if err != nil {
 		return out, err
 	}
-	if listened > 0 {
-		out.ListenedSec = int(listened + 0.5)
-	}
+	out.ListenedSec = roundSec(listened)
+	out.Duration = splitListened(out.ListenedSec)
 	if out.Plays > 0 {
 		out.FinishRate = float64(out.Finishes) / float64(out.Plays)
 	}
+	err = s.DB.QueryRow(`
+SELECT COUNT(DISTINCT COALESCE(NULLIF(t.artist,''), '—'))
+FROM listening_history h
+JOIN tracks t ON t.id = h.track_id
+WHERE `+where+` AND h.action = 'track_start'`, args...).Scan(&out.DistinctArtists)
+	if err != nil {
+		return out, err
+	}
+	limitArgs := append(append([]any{}, args...), limit)
 	out.TopTracks, err = QueryAll(s.DB, func(rows *sql.Rows, hit *ListenHit) error {
 		return rows.Scan(&hit.TrackID, &hit.Title, &hit.Artist, &hit.Plays)
 	}, `
 SELECT h.track_id, COALESCE(t.title,''), COALESCE(t.artist,''), COUNT(*)
 FROM listening_history h
 JOIN tracks t ON t.id = h.track_id
-WHERE h.profile_id = ? AND h.action = 'track_start' AND h.ts >= ?
+WHERE `+where+` AND h.action = 'track_start'
 GROUP BY h.track_id, t.title, t.artist
 ORDER BY COUNT(*) DESC, h.track_id
-LIMIT ?`, s.ProfileID, cutoff, limit)
+LIMIT ?`, limitArgs...)
 	if err != nil {
 		return out, err
 	}
@@ -225,14 +431,453 @@ LIMIT ?`, s.ProfileID, cutoff, limit)
 SELECT COALESCE(NULLIF(t.artist,''), '—'), COUNT(*)
 FROM listening_history h
 JOIN tracks t ON t.id = h.track_id
-WHERE h.profile_id = ? AND h.action = 'track_start' AND h.ts >= ?
+WHERE `+where+` AND h.action = 'track_start'
 GROUP BY 1
 ORDER BY COUNT(*) DESC, 1
-LIMIT ?`, s.ProfileID, cutoff, limit)
+LIMIT ?`, limitArgs...)
+	if err != nil {
+		return out, err
+	}
 	if out.TopArtists == nil {
 		out.TopArtists = []ArtistCount{}
 	}
-	return out, err
+	out.TopByTime, err = QueryAll(s.DB, func(rows *sql.Rows, hit *TimeHit) error {
+		var sec float64
+		if err := rows.Scan(&hit.TrackID, &hit.Title, &hit.Artist, &sec); err != nil {
+			return err
+		}
+		hit.ListenedSec = roundSec(sec)
+		return nil
+	}, `
+SELECT h.track_id, COALESCE(t.title,''), COALESCE(t.artist,''), COALESCE(SUM(h.listened_sec), 0)
+FROM listening_history h
+JOIN tracks t ON t.id = h.track_id
+WHERE `+where+` AND h.action IN ('track_end','skip')
+GROUP BY h.track_id, t.title, t.artist
+HAVING COALESCE(SUM(h.listened_sec), 0) > 0
+ORDER BY SUM(h.listened_sec) DESC, h.track_id
+LIMIT ?`, limitArgs...)
+	if err != nil {
+		return out, err
+	}
+	if out.TopByTime == nil {
+		out.TopByTime = []TimeHit{}
+	}
+	out.TopGenres, err = QueryAll(s.DB, func(rows *sql.Rows, genre *GenreListen) error {
+		return rows.Scan(&genre.Genre, &genre.Plays)
+	}, `
+SELECT g.name, COUNT(*)
+FROM listening_history h
+JOIN track_genres tg ON tg.track_id = h.track_id
+JOIN genres g ON g.id = tg.genre_id
+WHERE `+where+` AND h.action = 'track_start'
+GROUP BY g.name
+ORDER BY COUNT(*) DESC, g.name
+LIMIT 3`, args...)
+	if err != nil {
+		return out, err
+	}
+	if out.TopGenres == nil {
+		out.TopGenres = []GenreListen{}
+	}
+	var opener ListenHit
+	err = s.DB.QueryRow(`
+SELECT h.track_id, COALESCE(t.title,''), COALESCE(t.artist,'')
+FROM listening_history h
+JOIN tracks t ON t.id = h.track_id
+WHERE `+where+` AND h.action = 'track_start'
+ORDER BY h.ts, h.id
+LIMIT 1`, args...).Scan(&opener.TrackID, &opener.Title, &opener.Artist)
+	if err == sql.ErrNoRows {
+		err = nil
+	} else if err != nil {
+		return out, err
+	} else if opener.TrackID != 0 {
+		out.Opener = &opener
+	}
+	parts, err := QueryAll(s.DB, func(rows *sql.Rows, part *DaypartListen) error {
+		var sec float64
+		if err := rows.Scan(&part.Daypart, &sec); err != nil {
+			return err
+		}
+		part.ListenedSec = roundSec(sec)
+		return nil
+	}, `
+SELECT COALESCE(NULLIF(h.daypart,''), 'unknown'), COALESCE(SUM(h.listened_sec), 0)
+FROM listening_history h
+WHERE `+where+` AND h.action IN ('track_end','skip')
+GROUP BY 1`, args...)
+	if err != nil {
+		return out, err
+	}
+	out.Dayparts = orderDayparts(parts)
+	weekdayRows, err := QueryAll(s.DB, func(rows *sql.Rows, row *WeekdayListen) error {
+		var sec float64
+		if err := rows.Scan(&row.Weekday, &sec); err != nil {
+			return err
+		}
+		row.ListenedSec = roundSec(sec)
+		return nil
+	}, `
+SELECT h.weekday, COALESCE(SUM(h.listened_sec), 0)
+FROM listening_history h
+WHERE `+where+` AND h.action IN ('track_end','skip') AND h.weekday IS NOT NULL
+GROUP BY h.weekday`, args...)
+	if err != nil {
+		return out, err
+	}
+	for _, row := range weekdayRows {
+		if row.Weekday >= 0 && row.Weekday < len(out.Weekdays) {
+			out.Weekdays[row.Weekday].ListenedSec = row.ListenedSec
+		}
+	}
+	var busiest string
+	var busiestSec float64
+	err = s.DB.QueryRow(`
+SELECT `+day+`, COALESCE(SUM(h.listened_sec), 0)
+FROM listening_history h
+WHERE `+where+` AND h.action IN ('track_end','skip') AND COALESCE(h.listened_sec, 0) > 0
+GROUP BY 1
+ORDER BY 2 DESC, 1
+LIMIT 1`, args...).Scan(&busiest, &busiestSec)
+	if err == sql.ErrNoRows {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	if sec := roundSec(busiestSec); sec > 0 {
+		out.BusiestDay = &BusiestDay{Date: busiest, ListenedSec: sec}
+	}
+	return out, nil
+}
+
+func (s *Store) rankedStarts(start, end string, limit int) ([]ListenHit, error) {
+	if limit < 1 {
+		limit = 50
+	}
+	where, args := listenWindow(s.ProfileID, start, end)
+	hits, err := QueryAll(s.DB, func(rows *sql.Rows, hit *ListenHit) error {
+		return rows.Scan(&hit.TrackID, &hit.Title, &hit.Artist, &hit.Plays)
+	}, `
+SELECT h.track_id, COALESCE(t.title,''), COALESCE(t.artist,''), COUNT(*)
+FROM listening_history h
+JOIN tracks t ON t.id = h.track_id
+WHERE `+where+` AND h.action = 'track_start'
+GROUP BY h.track_id, t.title, t.artist
+ORDER BY COUNT(*) DESC, h.track_id
+LIMIT ?`, append(args, limit)...)
+	if hits == nil {
+		hits = []ListenHit{}
+	}
+	return hits, err
+}
+
+func (s *Store) listenMonths(start, end string) ([]MonthListen, error) {
+	where, args := listenWindow(s.ProfileID, start, end)
+	months, err := QueryAll(s.DB, func(rows *sql.Rows, row *MonthListen) error {
+		var sec float64
+		if err := rows.Scan(&row.Month, &sec); err != nil {
+			return err
+		}
+		row.ListenedSec = roundSec(sec)
+		return nil
+	}, `
+SELECT `+s.Dialect.MonthNumUTC("h.ts")+`, COALESCE(SUM(h.listened_sec), 0)
+FROM listening_history h
+WHERE `+where+` AND h.action IN ('track_end','skip') AND COALESCE(h.listened_sec, 0) > 0
+GROUP BY 1
+ORDER BY 1`, args...)
+	if months == nil {
+		months = []MonthListen{}
+	}
+	return months, err
+}
+
+func (s *Store) tasteShift(start, end string, byMonth bool) (*TasteShift, error) {
+	bucket := s.Dialect.MonthNumUTC("h.ts")
+	if !byMonth {
+		bucket = "CASE WHEN " + s.Dialect.DayNumUTC("h.ts") + " <= 15 THEN 1 ELSE 2 END"
+	}
+	where, args := listenWindow(s.ProfileID, start, end)
+	artists, err := QueryAll(s.DB, func(rows *sql.Rows, hit *tasteRow) error {
+		return rows.Scan(&hit.Bucket, &hit.Name, &hit.Plays)
+	}, `
+SELECT `+bucket+`, COALESCE(NULLIF(t.artist, ''), ''), COUNT(*)
+FROM listening_history h
+JOIN tracks t ON t.id = h.track_id
+WHERE `+where+` AND h.action = 'track_start' AND t.artist != ''
+GROUP BY 1, t.artist
+ORDER BY 1, COUNT(*) DESC, t.artist`, args...)
+	if err != nil {
+		return nil, err
+	}
+	genres, err := QueryAll(s.DB, func(rows *sql.Rows, hit *tasteRow) error {
+		return rows.Scan(&hit.Bucket, &hit.Name, &hit.Plays)
+	}, `
+SELECT `+bucket+`, g.name, COUNT(*)
+FROM listening_history h
+JOIN track_genres tg ON tg.track_id = h.track_id
+JOIN genres g ON g.id = tg.genre_id
+WHERE `+where+` AND h.action = 'track_start'
+GROUP BY 1, g.name
+ORDER BY 1, COUNT(*) DESC, g.name`, args...)
+	if err != nil {
+		return nil, err
+	}
+	from, to := polesFromBuckets(artists, genres)
+	if from.Artist == "" && to.Artist == "" && from.Genre == "" && to.Genre == "" {
+		return nil, nil
+	}
+	if from.Artist == to.Artist && from.Genre == to.Genre && from.Month == to.Month {
+		return nil, nil
+	}
+	if !byMonth {
+		from.Label = "начало"
+		to.Label = "конец"
+		from.Month, to.Month = 0, 0
+	}
+	if from.Artist != "" {
+		from.TrackID, from.Title, err = s.tasteCover(where, args, bucket, poleKey(from, byMonth), from.Artist)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if to.Artist != "" {
+		to.TrackID, to.Title, err = s.tasteCover(where, args, bucket, poleKey(to, byMonth), to.Artist)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &TasteShift{
+		From: from,
+		To:   to,
+		Held: from.Artist != "" && from.Artist == to.Artist && from.Genre == to.Genre,
+	}, nil
+}
+
+type tasteRow struct {
+	Bucket int
+	Name   string
+	Plays  int
+}
+
+func polesFromBuckets(artists, genres []tasteRow) (TastePole, TastePole) {
+	type named struct {
+		Name  string
+		Plays int
+	}
+	topArtist := map[int]named{}
+	topGenre := map[int]named{}
+	order := []int{}
+	seen := map[int]bool{}
+	for _, row := range artists {
+		if _, ok := topArtist[row.Bucket]; !ok {
+			topArtist[row.Bucket] = named{row.Name, row.Plays}
+		}
+		if !seen[row.Bucket] {
+			seen[row.Bucket] = true
+			order = append(order, row.Bucket)
+		}
+	}
+	for _, row := range genres {
+		if _, ok := topGenre[row.Bucket]; !ok {
+			topGenre[row.Bucket] = named{row.Name, row.Plays}
+		}
+		if !seen[row.Bucket] {
+			seen[row.Bucket] = true
+			order = append(order, row.Bucket)
+		}
+	}
+	if len(order) < 2 {
+		return TastePole{}, TastePole{}
+	}
+	sort.Ints(order)
+	first, last := order[0], order[len(order)-1]
+	from := TastePole{Month: first, Artist: topArtist[first].Name, Genre: topGenre[first].Name, Plays: topArtist[first].Plays}
+	to := TastePole{Month: last, Artist: topArtist[last].Name, Genre: topGenre[last].Name, Plays: topArtist[last].Plays}
+	return from, to
+}
+
+func poleKey(pole TastePole, byMonth bool) int {
+	if byMonth {
+		return pole.Month
+	}
+	if pole.Label == "конец" {
+		return 2
+	}
+	return 1
+}
+
+func (s *Store) tasteCover(where string, args []any, bucket string, key int, artist string) (int64, string, error) {
+	var id int64
+	var title string
+	err := s.DB.QueryRow(`
+SELECT h.track_id, COALESCE(t.title, '')
+FROM listening_history h
+JOIN tracks t ON t.id = h.track_id
+WHERE `+where+` AND h.action = 'track_start' AND t.artist = ? AND (`+bucket+`) = ?
+GROUP BY h.track_id, t.title
+ORDER BY COUNT(*) DESC, h.track_id
+LIMIT 1`, append(args, artist, key)...).Scan(&id, &title)
+	if err == sql.ErrNoRows {
+		return 0, "", nil
+	}
+	return id, title, err
+}
+
+// periodFinds picks a rare artist and the artists first heard in [start, end).
+// skip is the window's top artist, so the rare card and the discoveries are
+// not a repeat of that slide.
+func (s *Store) periodFinds(start, end, skip string) (*RareListen, []ListenHit, error) {
+	found := []ListenHit{}
+	rare, err := s.rareArtist(start, end, skip)
+	if err != nil {
+		return nil, found, err
+	}
+	found, err = s.discoveries(start, end, skip)
+	return rare, found, err
+}
+
+func (s *Store) rareArtist(start, end, skip string) (*RareListen, error) {
+	where, args := listenWindow(s.ProfileID, start, end)
+	var rare RareListen
+	err := s.DB.QueryRow(`
+SELECT artist, plays, catalog FROM (
+  SELECT COALESCE(NULLIF(t.artist, ''), '') AS artist,
+         COUNT(*) AS plays,
+         (SELECT COUNT(*) FROM tracks c WHERE c.artist = t.artist) AS catalog
+  FROM listening_history h
+  JOIN tracks t ON t.id = h.track_id
+  WHERE `+where+` AND h.action = 'track_start'
+  GROUP BY t.artist
+)
+WHERE artist != '' AND artist != ?
+ORDER BY catalog ASC, plays ASC, artist
+LIMIT 1`, append(args, skip)...).Scan(&rare.Artist, &rare.Plays, &rare.CatalogTracks)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	err = s.DB.QueryRow(`
+SELECT h.track_id, COALESCE(t.title, '')
+FROM listening_history h
+JOIN tracks t ON t.id = h.track_id
+WHERE `+where+` AND h.action = 'track_start' AND t.artist = ?
+GROUP BY h.track_id, t.title
+ORDER BY COUNT(*) DESC, h.track_id
+LIMIT 1`, append(args, rare.Artist)...).Scan(&rare.TrackID, &rare.Title)
+	if err == sql.ErrNoRows {
+		return &rare, nil
+	}
+	return &rare, err
+}
+
+func (s *Store) discoveries(start, end, skip string) ([]ListenHit, error) {
+	rows, err := QueryAll(s.DB, func(rows *sql.Rows, hit *struct {
+		Artist string
+		Plays  int
+	}) error {
+		return rows.Scan(&hit.Artist, &hit.Plays)
+	}, `
+SELECT artist, plays FROM (
+  SELECT COALESCE(NULLIF(t.artist, ''), '') AS artist,
+         SUM(CASE WHEN h.ts >= ? AND h.ts < ? THEN 1 ELSE 0 END) AS plays,
+         MIN(h.ts) AS first_ts
+  FROM listening_history h
+  JOIN tracks t ON t.id = h.track_id
+  WHERE h.profile_id = ? AND h.action = 'track_start'
+  GROUP BY 1
+)
+WHERE artist != '' AND artist != ?
+  AND plays > 0 AND first_ts >= ? AND first_ts < ?
+ORDER BY plays DESC, artist
+LIMIT 5`, start, end, s.ProfileID, skip, start, end)
+	if err != nil {
+		return []ListenHit{}, err
+	}
+	where, windowArgs := listenWindow(s.ProfileID, start, end)
+	hits := make([]ListenHit, 0, len(rows))
+	for _, row := range rows {
+		var hit ListenHit
+		hit.Artist = row.Artist
+		hit.Plays = row.Plays
+		err = s.DB.QueryRow(`
+SELECT h.track_id, COALESCE(t.title, '')
+FROM listening_history h
+JOIN tracks t ON t.id = h.track_id
+WHERE `+where+` AND h.action = 'track_start' AND t.artist = ?
+ORDER BY h.ts, h.id
+LIMIT 1`, append(windowArgs, row.Artist)...).Scan(&hit.TrackID, &hit.Title)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		if err != nil {
+			return []ListenHit{}, err
+		}
+		hits = append(hits, hit)
+	}
+	return hits, nil
+}
+
+func listenWindow(profile any, start, end string) (string, []any) {
+	clause := "h.profile_id = ? AND h.ts >= ?"
+	args := []any{profile, start}
+	if end != "" {
+		clause += " AND h.ts < ?"
+		args = append(args, end)
+	}
+	return clause, args
+}
+
+func roundSec(v float64) int {
+	if v <= 0 {
+		return 0
+	}
+	return int(v + 0.5)
+}
+
+func splitListened(sec int) ListenDuration {
+	if sec < 0 {
+		sec = 0
+	}
+	return ListenDuration{
+		Days:    sec / 86400,
+		Hours:   (sec % 86400) / 3600,
+		Minutes: (sec % 3600) / 60,
+		Seconds: sec % 60,
+	}
+}
+
+func orderDayparts(raw []DaypartListen) []DaypartListen {
+	known := []string{"morning", "afternoon", "evening", "night"}
+	by := map[string]int{}
+	for _, row := range raw {
+		if row.ListenedSec <= 0 || row.Daypart == "" {
+			continue
+		}
+		by[row.Daypart] += row.ListenedSec
+	}
+	out := make([]DaypartListen, 0, len(by))
+	for _, name := range known {
+		sec, ok := by[name]
+		if !ok {
+			continue
+		}
+		out = append(out, DaypartListen{Daypart: name, ListenedSec: sec})
+		delete(by, name)
+	}
+	extra := make([]string, 0, len(by))
+	for name := range by {
+		extra = append(extra, name)
+	}
+	sort.Strings(extra)
+	for _, name := range extra {
+		out = append(out, DaypartListen{Daypart: name, ListenedSec: by[name]})
+	}
+	return out
 }
 
 func (s *Store) OutcomeMetrics(days int) (Metrics, error) {

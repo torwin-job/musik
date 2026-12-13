@@ -244,7 +244,7 @@ JSON, кроме стрима, обложек, фото и `POST /api/library/up
 | GET | `/api/share/radio` | ссылки профиля. `?all=1` — с отозванными |
 | DELETE | `/api/share/radio/{token}` | отозвать |
 | GET | `/api/metrics/weekly` | семь дней. Поле `listening`: `listened_sec`, `plays`, `finishes`, `finish_rate`, `top_tracks`, `top_artists`. Экран профиля читает его. Рядом в том же ответе лежат служебные срезы исходов |
-| GET | `/api/metrics/listening` | `on_this_day` (тот же календарный день прошлых лет) и `year` (этот год: время, доля дослушиваний, топы) |
+| GET | `/api/metrics/listening` | `on_this_day` (тот же календарный день прошлых лет), `month` и `year`. Границы месяца и года — UTC. Время — сумма `listened_sec` у `track_end` и `skip`, в `listened_sec` и в `duration` (`days`, `hours`, `minutes`, `seconds` — остаток от этой суммы, не число календарных дней). Рядом: `active_days` (дни со стартом), `distinct_tracks`, `distinct_artists`, `skips`, `top_tracks`, `top_artists`, `top_by_time`, `dayparts`, `weekdays` (0 — понедельник), `busiest_day` |
 | GET | `/api/metrics/recommendations` | 90 дней исходов, latency p50/p95/p99, последняя политика, недавние запросы, прогоны обучения, состояние explore. На экран недели не выводится |
 
 Лимит одновременных слушателей шары — `MUSIK_SHARE_MAX_LISTENERS` (по умолчанию 4). Абсолютный URL берётся из `MUSIK_PUBLIC_BASE_URL`.

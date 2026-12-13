@@ -16,8 +16,17 @@ func (s *Server) handleWeeklyMetrics(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, m)
 }
 
-func (s *Server) handleListeningMemory(w http.ResponseWriter, _ *http.Request) {
-	mem, err := s.Store.ListeningMemory(time.Now().UTC())
+func (s *Server) handleListeningMemory(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().UTC()
+	if raw := r.URL.Query().Get("at"); raw != "" {
+		day, err := time.Parse("2006-01-02", raw)
+		if err != nil {
+			writeErr(w, 400, "bad_date", "at must be YYYY-MM-DD")
+			return
+		}
+		now = time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, time.UTC)
+	}
+	mem, err := s.Store.ListeningMemory(now)
 	if err != nil {
 		writeErr(w, 500, "db", err.Error())
 		return

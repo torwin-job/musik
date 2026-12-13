@@ -60,6 +60,13 @@ let playlist = [];
 let currentQueue = [];
 let queueKind = "queue"; // "queue" (radio) or "playlist" (fixed list)
 let fixedMode = false;
+// Mix and saved-playlist order for "play the next list". Not used by radio.
+let mixShelf = [];
+let listChain = null;
+let listLoop = localStorage.getItem("musik-list-loop") === "1";
+let trackLoop = localStorage.getItem("musik-track-loop") === "1";
+let trackLoopReported = false;
+let suppressRowClick = false;
 let radioAnchor = null;
 let lastProgressAt = 0;
 let listenedAccum = 0;
@@ -1110,17 +1117,19 @@ function applyPlayPayload(data, { autoplay = true } = {}) {
     const MODE_LABELS = { radio: "Играет радио", fixed: "Играет подборка" };
     $("mode-label").textContent = data.name || MODE_LABELS[data.mode] || data.mode || "";
   }
-  if (Array.isArray(data.tracks)) {
+  if (Array.isArray(data.tracks) && data.tracks.length > 0) {
     playlist = data.tracks;
     renderPlaylist(playlist, data.index);
     $("queue").hidden = true;
     $("playlist").hidden = false;
   } else if (data.queue) {
+    listChain = null;
     playlist = [];
     renderQueue(data.queue);
     $("playlist").hidden = true;
     $("queue").hidden = false;
   }
+  syncListChrome();
   if (data.current) {
     if (autoplay) renderNow(data.current);
     // Restoring: load the track paused and do not announce a new listen.
@@ -1444,6 +1453,7 @@ function renderQueue(queue) {
   currentQueue = list;
   queueKind = "queue";
   updateQueueOpenButton();
+  syncListChrome();
   $("playlist-label").textContent = "Дальше в радио";
   const next = list[0];
   setNextSource(next);
@@ -1467,27 +1477,238 @@ function renderPlaylist(tracks, currentIndex) {
   const ol = $("playlist");
   ol.innerHTML = "";
   const list = tracks || [];
+  playlist = list;
   currentQueue = list;
   queueKind = "playlist";
   updateQueueOpenButton();
+  syncListChrome();
   $("playlist-label").textContent = "В этом списке";
   setNextSource(null);
-  setQueueHint("Нажми песню — сразу она");
+  setQueueHint(listHint());
   $("queue-count").textContent = list.length ? `${list.length}` : "";
   list.forEach((t, i) => {
     const id = t.id || t.track_id;
-    const li = document.createElement("li");
-    const btn = document.createElement("button");
-    const now = !!(t.current || i === currentIndex || (current && id === current.id));
-    btn.type = "button";
-    btn.className = "playlist-item";
-    if (id) btn.dataset.trackId = String(id);
-    if (now) btn.classList.add("current");
-    btn.innerHTML = queueRowHTML(t, i, { now });
-    bindTrackButton(btn, () => jumpTo(id, t.position ?? i).catch((e) => toast(e.message || String(e))));
-    li.appendChild(btn);
-    ol.appendChild(li);
+    const now = !!(t.current || i === currentIndex || (current && Number(id) === Number(current.id)));
+    appendLocalRow(ol, t, i, now);
   });
+}
+
+function localListActive() {
+  return fixedMode && queueKind === "playlist" && Array.isArray(playlist) && playlist.length > 0;
+}
+
+function listHint() {
+  const drag = "Тяни строку, чтобы переставить";
+  if (trackLoop) return "Трек по кругу. " + drag;
+  if (listLoop) return "Список по кругу. " + drag;
+  return drag;
+}
+
+function syncListChrome() {
+  const on = localListActive();
+  const loop = $("btn-list-loop");
+  const track = $("btn-track-loop");
+  const restart = $("btn-list-restart");
+  if (loop) {
+    loop.hidden = !on;
+    loop.classList.toggle("on", on && listLoop);
+    loop.setAttribute("aria-pressed", String(on && listLoop));
+  }
+  if (track) {
+    track.hidden = !on;
+    track.classList.toggle("on", on && trackLoop);
+    track.setAttribute("aria-pressed", String(on && trackLoop));
+  }
+  if (restart) restart.hidden = !on;
+}
+
+function setListLoop(on) {
+  listLoop = !!on;
+  localStorage.setItem("musik-list-loop", listLoop ? "1" : "0");
+  if (localListActive()) setQueueHint(listHint());
+  syncListChrome();
+}
+
+function setTrackLoop(on) {
+  trackLoop = !!on;
+  localStorage.setItem("musik-track-loop", trackLoop ? "1" : "0");
+  if (!trackLoop) trackLoopReported = false;
+  if (localListActive()) setQueueHint(listHint());
+  syncListChrome();
+}
+
+function localListIndex(id) {
+  return playlist.findIndex((t) => Number(t.id || t.track_id) === Number(id));
+}
+
+function localNextTrack(fromId) {
+  const idx = localListIndex(fromId);
+  if (idx < 0) return null;
+  if (trackLoop) return normalizeQueueTrack(playlist[idx]);
+  let next = idx + 1;
+  if (next >= playlist.length) {
+    if (!listLoop) return null;
+    next = 0;
+  }
+  return normalizeQueueTrack(playlist[next]);
+}
+
+function playLocalTrack(track, opts) {
+  if (!track) return;
+  if (!current || Number(current.id) !== Number(track.id)) trackLoopReported = false;
+  const audio = $("audio");
+  if (audio && Number(audio.dataset.trackId) === Number(track.id)) audio.dataset.trackId = "";
+  renderNow(track, opts);
+}
+
+async function reportClosing(type, reason, fromId, impression, listened, duration) {
+  try {
+    await postEvent(type, {
+      reason,
+      track_id: fromId,
+      impression_id: impression,
+      listened_sec: listened,
+      duration_sec: duration,
+    }, { hold: true });
+  } catch (_) {}
+}
+
+async function stepLocal(fromId, delta) {
+  const gen = playbackGen;
+  const idx = localListIndex(fromId);
+  if (idx < 0) return;
+  let next = idx + delta;
+  if (delta > 0 && next >= playlist.length) {
+    if (listLoop) next = 0;
+    else {
+      let moved = false;
+      try {
+        moved = await playListSuccessor();
+      } catch (e) {
+        setPlayIcon(false);
+        toast(e.message || "Конец плейлиста");
+        return;
+      }
+      if (!moved) {
+        setPlayIcon(false);
+        toast("Конец плейлиста");
+      }
+      return;
+    }
+  }
+  if (next < 0) next = 0;
+  if (gen !== playbackGen) return;
+  playLocalTrack(normalizeQueueTrack(playlist[next]));
+}
+
+function rememberMixChain(kind) {
+  const order = mixShelf.length ? mixShelf.slice() : [kind];
+  if (!order.includes(kind)) order.push(kind);
+  listChain = { family: "mix", order, index: Math.max(0, order.indexOf(kind)) };
+}
+
+function rememberUserChain(id) {
+  const order = (playlistCache || []).map((p) => p.id);
+  if (!order.some((item) => Number(item) === Number(id))) order.push(id);
+  const index = order.findIndex((item) => Number(item) === Number(id));
+  listChain = { family: "playlist", order, index: index < 0 ? 0 : index };
+}
+
+async function playUserPlaylist(id) {
+  const data = await api(`/api/playlists/${id}/play`, { method: "POST", body: "{}" });
+  rememberUserChain(id);
+  applyPlayPayload(data);
+  setView("player");
+  return data;
+}
+
+async function playListSuccessor() {
+  if (!listChain) return false;
+  const next = listChain.order[listChain.index + 1];
+  if (next == null || next === "") return false;
+  if (listChain.family === "mix") {
+    await playMix(next);
+    return true;
+  }
+  if (listChain.family === "playlist") {
+    await playUserPlaylist(next);
+    return true;
+  }
+  return false;
+}
+
+function restartList() {
+  if (!localListActive()) return;
+  const first = normalizeQueueTrack(playlist[0]);
+  if (!first) return;
+  const audio = $("audio");
+  if (current && Number(current.id) === first.id && audio) {
+    audio.currentTime = 0;
+    lastPos = 0;
+    listenedAccum = 0;
+    const seek = $("seek");
+    if (seek) seek.value = 0;
+    setSeekPct(0);
+    $("time-cur").textContent = "0:00";
+    if (audio.paused) audio.play().then(() => setPlayIcon(true)).catch(() => {});
+    return;
+  }
+  playLocalTrack(first);
+}
+
+function movePlaylistItem(from, to) {
+  if (!localListActive()) return;
+  if (from === to || from < 0 || to < 0 || from >= playlist.length || to >= playlist.length) return;
+  const [item] = playlist.splice(from, 1);
+  playlist.splice(to, 0, item);
+  renderPlaylist(playlist);
+  const modal = $("queue-modal");
+  if (modal && !modal.hidden) openQueueModal();
+}
+
+function appendLocalRow(ol, track, index, now, closeModal) {
+  const id = track.id || track.track_id;
+  const li = document.createElement("li");
+  li.className = "playlist-row";
+  li.draggable = true;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "playlist-item";
+  if (id) btn.dataset.trackId = String(id);
+  if (now) btn.classList.add("current");
+  btn.innerHTML = queueRowHTML(track, index, { now });
+  bindTrackButton(btn, () => {
+    if (closeModal) closeQueueModal();
+    jumpTo(id, track.position ?? index).catch((e) => toast(e.message || String(e)));
+  });
+  li.append(btn);
+  li.addEventListener("dragstart", (e) => {
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", String(index));
+    li.classList.add("dragging");
+  });
+  li.addEventListener("dragend", () => {
+    li.classList.remove("dragging");
+    suppressRowClick = true;
+    setTimeout(() => {
+      suppressRowClick = false;
+    }, 0);
+  });
+  li.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    li.classList.add("drop-target");
+  });
+  li.addEventListener("dragleave", () => li.classList.remove("drop-target"));
+  li.addEventListener("drop", (e) => {
+    e.preventDefault();
+    li.classList.remove("drop-target");
+    const raw = e.dataTransfer.getData("text/plain");
+    if (raw === "") return;
+    const from = Number(raw);
+    if (!Number.isInteger(from)) return;
+    movePlaylistItem(from, index);
+  });
+  ol.appendChild(li);
 }
 
 function updateQueueOpenButton() {
@@ -1504,6 +1725,15 @@ function openQueueModal() {
   $("queue-modal-title").textContent =
     queueKind === "playlist" ? "В этом списке" : "Дальше в радио";
   list.innerHTML = "";
+  if (queueKind === "playlist") {
+    playlist.forEach((t, i) => {
+      const id = t.id || t.track_id;
+      const now = !!(current && Number(id) === Number(current.id));
+      appendLocalRow(list, t, i, now, true);
+    });
+    modal.hidden = false;
+    return;
+  }
   currentQueue.forEach((t, i) => {
     const id = t.track_id || t.id;
     const li = document.createElement("li");
@@ -1530,17 +1760,19 @@ function closeQueueModal() {
 }
 
 function highlightPlaylist(trackId) {
-  const ol = $("playlist");
-  if (!ol || ol.hidden) return;
-  ol.querySelectorAll(".playlist-item").forEach((btn, i) => {
-    const on = Number(btn.dataset.trackId) === trackId;
-    btn.classList.toggle("current", on);
-    const pos = btn.querySelector(".pos");
-    if (pos) pos.textContent = String(i + 1);
-  });
+  for (const sel of ["#playlist", "#queue-modal-list"]) {
+    const ol = document.querySelector(sel);
+    if (!ol) continue;
+    ol.querySelectorAll(".playlist-item").forEach((btn, i) => {
+      const on = Number(btn.dataset.trackId) === Number(trackId);
+      btn.classList.toggle("current", on);
+      const pos = btn.querySelector(".pos");
+      if (pos) pos.textContent = String(i + 1);
+    });
+  }
 }
 
-async function postEvent(type, extra = {}) {
+async function postEvent(type, extra = {}, opts = {}) {
   if (!sessionId && type !== "track_start") {
     toast("Сначала запусти микс или трек");
     throw new Error("no session");
@@ -1582,18 +1814,30 @@ async function postEvent(type, extra = {}) {
   if (data.maturity) renderMaturity(data.maturity);
   if (data.name) $("mode-label").textContent = data.name;
   syncRadioChrome(data);
+  // A fixed list is played from the array already on screen. The server's
+  // next track and original order would undo a local move, loop, or skip.
+  const steer = !opts.hold && !localListActive();
   const refreshList = type === "skip" || type === "track_end" || type === "like" || type === "dislike";
-  if (refreshList) {
-    if (Array.isArray(data.tracks)) {
+  if (refreshList && steer) {
+    if (Array.isArray(data.tracks) && data.tracks.length > 0) {
       playlist = data.tracks;
       renderPlaylist(playlist, data.index);
       $("queue").hidden = true;
       $("playlist").hidden = false;
     } else if (data.queue) {
+      listChain = null;
       renderQueue(data.queue);
       $("playlist").hidden = true;
       $("queue").hidden = false;
     }
+  }
+  if (!steer) {
+    if (type === "dislike") {
+      if (data.ignored) toast("Уже дизлайк");
+      else toast("Дизлайк");
+      setRatingUI(data.rating || type);
+    }
+    return data;
   }
   if (closing && data.ignored) {
     const nextId = Number(data.next?.id || data.next_id || 0);
@@ -1692,6 +1936,7 @@ function syncRadioChrome(data) {
 
 async function playFixed(body) {
   const data = await api("/api/play", { method: "POST", body: JSON.stringify(body) });
+  listChain = null;
   applyPlayPayload(data);
   setViewPlayerUnlessMap();
   return data;
@@ -1704,6 +1949,7 @@ async function playMix(kind, cardEl, opts = {}) {
       method: "POST",
       body: JSON.stringify(opts),
     });
+    rememberMixChain(kind);
     applyPlayPayload(data);
     setViewPlayerUnlessMap();
   } finally {
@@ -1722,6 +1968,11 @@ function bindTrackButton(btn, onClick) {
     if (Math.abs(e.clientY - startY) > 8) moved = true;
   });
   btn.addEventListener("click", (e) => {
+    if (suppressRowClick) {
+      suppressRowClick = false;
+      e.preventDefault();
+      return;
+    }
     if (moved) {
       e.preventDefault();
       return;
@@ -1731,6 +1982,14 @@ function bindTrackButton(btn, onClick) {
 }
 
 async function jumpTo(trackId, index) {
+  if (localListActive()) {
+    const found = localListIndex(trackId);
+    const at = found >= 0 ? found : index;
+    const track = normalizeQueueTrack(playlist[at]);
+    if (!track || (current && track.id === Number(current.id))) return;
+    playLocalTrack(track);
+    return;
+  }
   if (!sessionId) throw new Error("no session");
   if (current && Number(trackId) === Number(current.id)) {
     return;
@@ -1781,6 +2040,7 @@ async function loadMixes() {
   week.innerHTML = "";
 
   const data = await api("/api/mixes");
+  mixShelf = (data.mixes || []).map((m) => m.kind);
   main.innerHTML = "";
   const todayKey = data.today_weekday;
   $("mix-hint").textContent = todayKey
@@ -3968,11 +4228,10 @@ function renderLib(q) {
         btn.innerHTML = `
           ${tileArtHTML(artistPhoto(a.artist) || a.cover, a.artist)}
           <strong>${escapeHtml(a.artist)}</strong>
-          <span>${a.tracks} треков</span>
-          <div class="mix-meta">
-            открыть
-            <span class="tiny tile-pl" data-act="radio">радио</span>
-            <span class="tiny tile-pl" data-act="playlist">в плейлист</span>
+          <span>${a.tracks} ${ruTracks(a.tracks)}</span>
+          <div class="tile-actions">
+            <span class="tile-act" data-act="radio">радио</span>
+            <span class="tile-act" data-act="playlist">в плейлист</span>
           </div>`;
         btn.onclick = (e) => {
           if (e.target.closest("[data-act=radio]")) {
@@ -4013,10 +4272,10 @@ function renderLib(q) {
         ${tileArtHTML(al.cover, al.album)}
         <strong>${escapeHtml(al.album)}</strong>
         <span>${escapeHtml(al.artistLabel || al.artist)}</span>
-        <div class="mix-meta">
-          ${al.tracks} треков
-          <span class="tiny tile-pl" data-act="radio">радио</span>
-          <span class="tiny tile-pl" data-act="playlist">в плейлист</span>
+        <div class="mix-meta">${al.tracks} ${ruTracks(al.tracks)}</div>
+        <div class="tile-actions">
+          <span class="tile-act" data-act="radio">радио</span>
+          <span class="tile-act" data-act="playlist">в плейлист</span>
         </div>`;
       btn.onclick = (e) => {
         if (e.target.closest("[data-act=radio]")) {
@@ -5029,6 +5288,15 @@ async function skipTrack() {
   const audio = $("audio");
   const fromId = current?.id;
   const impression = current?.impression_id;
+  if (localListActive()) {
+    const listened = listenedAccum;
+    const duration = audio.duration || current?.duration || 0;
+    bumpPlayback();
+    audio.pause();
+    await reportClosing("skip", "skipped", fromId, impression, listened, duration);
+    await stepLocal(fromId, 1);
+    return;
+  }
   bumpPlayback();
   audio.pause();
   const data = await postEvent("skip", {
@@ -5096,6 +5364,15 @@ async function backTrack() {
     setSeekPct(0);
     $("time-cur").textContent = "0:00";
     if (audio.paused) audio.play().then(() => setPlayIcon(true)).catch(() => {});
+    return;
+  }
+  if (localListActive()) {
+    const idx = localListIndex(current.id);
+    if (idx <= 0) {
+      audio.currentTime = 0;
+      return;
+    }
+    playLocalTrack(normalizeQueueTrack(playlist[idx - 1]));
     return;
   }
   const data = await api("/api/session/back", {
@@ -5427,6 +5704,13 @@ function wireAudio() {
     const cueAt = Number(audio.dataset.cueAt || 0);
     const waited = cueAt ? Math.round((Date.now() - cueAt) / 1000) : 0;
     toast(`Не удалось воспроизвести «${current.title || "трек"}» за ${waited} с, дальше`);
+    if (localListActive()) {
+      const listened = listenedAccum;
+      const duration = current?.duration || 0;
+      reportClosing("track_end", "unplayable", id, current?.impression_id, listened, duration)
+        .finally(() => stepLocal(id, 1));
+      return;
+    }
     postEvent("track_end", {
       reason: "unplayable",
       track_id: id,
@@ -5448,6 +5732,34 @@ function wireAudio() {
     // Cue the locally known next track immediately. Manual skip feels fast
     // because the tap starts the request; natural end used to sit silent for
     // the whole track_end round-trip (taste persist + queue refill).
+    if (localListActive()) {
+      const impression = current?.impression_id;
+      const listened = listenedAccum;
+      const duration = audio.duration || current?.duration || 0;
+      const nextTrack = localNextTrack(id);
+      const replaying = trackLoop && nextTrack && Number(nextTrack.id) === id;
+      if (nextTrack) playLocalTrack(nextTrack, { announce: false });
+      if (!(replaying && trackLoopReported)) {
+        if (replaying) trackLoopReported = true;
+        reportClosing("track_end", "completed", id, impression, listened, duration).then(() => {
+          if (!replaying && nextTrack && Number(current?.id) === Number(nextTrack.id)) {
+            postEvent("track_start", { track_id: nextTrack.id }).catch(() => {});
+          }
+        });
+      }
+      if (!nextTrack) {
+        playListSuccessor().then((ok) => {
+          if (!ok) {
+            setPlayIcon(false);
+            toast("Конец плейлиста");
+          }
+        }).catch((e) => {
+          setPlayIcon(false);
+          toast(e.message || "Конец плейлиста");
+        });
+      }
+      return;
+    }
     const localNext = peekLocalNext(id);
     if (localNext) renderNow(localNext, { announce: false });
     postEvent("track_end", {
@@ -6202,12 +6514,7 @@ async function loadPlaylists() {
   host.querySelectorAll("[data-play-pl]").forEach((b) => {
     b.onclick = (e) => {
       e.stopPropagation();
-      api(`/api/playlists/${b.dataset.playPl}/play`, { method: "POST", body: "{}" })
-        .then((data) => {
-          applyPlayPayload(data);
-          setView("player");
-        })
-        .catch((err) => toast(err.message || String(err)));
+      playUserPlaylist(b.dataset.playPl).catch((err) => toast(err.message || String(err)));
     };
   });
   host.querySelectorAll("[data-del-pl]").forEach((b) => {
@@ -6430,9 +6737,7 @@ async function openPlaylist(id) {
     selectedPlaylistId = null;
   };
   $("btn-pl-play-here").onclick = async () => {
-    const data = await api(`/api/playlists/${id}/play`, { method: "POST", body: "{}" });
-    applyPlayPayload(data);
-    setView("player");
+    await playUserPlaylist(id);
   };
   $("btn-pl-radio").onclick = async () => {
     const data = await api(`/api/playlists/${id}/radio`, { method: "POST", body: "{}" });
@@ -7248,6 +7553,7 @@ function renderImportHub(plugins) {
         el.classList.toggle("active", on);
         el.hidden = !on;
       });
+      pane.querySelector("input")?.focus();
       if ((plugin.capabilities || []).includes("account.auth")) refreshPluginAuth(pane).catch(console.error);
     });
   });
@@ -7279,6 +7585,7 @@ function buildImportPane(plugin) {
 
   const canSearch = (plugin.capabilities || []).includes("library.search");
   const canImport = (plugin.capabilities || []).includes("library.import_url");
+  wrap.append(status);
   if (canSearch) {
     const searchBlock = document.createElement("div");
     searchBlock.className = "import-block";
@@ -7305,7 +7612,7 @@ function buildImportPane(plugin) {
     linkBlock.append(linkTitle, hint, pluginAddressForm(plugin, status, panel, true));
     wrap.append(linkBlock);
   }
-  wrap.append(status, panel);
+  wrap.append(panel);
   return wrap;
 }
 
@@ -7535,6 +7842,7 @@ function pluginSearchForm(plugin, status, panel, rich = false) {
     const list = form.closest(".import-pane-body, .view")?.querySelector("[data-plugin-results]");
     runPluginSearch(plugin, input.value.trim(), list, status, button, panel).catch((error) => {
       status.hidden = false;
+      status.classList.add("is-error");
       status.textContent = error.message || "Не получилось";
       toast(error.message);
     });
@@ -7563,6 +7871,7 @@ function pluginAddressForm(plugin, status, panel, rich = false) {
     importPluginURL(plugin.id, pluginAddress(input.value), status, panel)
       .catch((error) => {
         status.hidden = false;
+        status.classList.add("is-error");
         status.textContent = error.message || "Не получилось";
         toast(error.message);
       })
@@ -7575,12 +7884,13 @@ async function runPluginSearch(plugin, query, list, status, button, panel) {
   if (!query || !list) return;
   button.disabled = true;
   status.hidden = false;
+  status.classList.remove("is-error");
   status.textContent = "Ищем…";
   list.replaceChildren();
   try {
     const data = await api(`/api/plugins/${encodeURIComponent(plugin.id)}/search`, {
       method: "POST",
-      body: JSON.stringify({ query, limit: 12 }),
+      body: JSON.stringify({ query, limit: 20 }),
     });
     const items = data.items || [];
     if (!items.length) {
@@ -7588,9 +7898,7 @@ async function runPluginSearch(plugin, query, list, status, button, panel) {
       return;
     }
     status.hidden = true;
-    for (const item of items) {
-      list.append(pluginResultRow(plugin, item, status, panel));
-    }
+    renderPluginResults(list, plugin, items, status, panel);
   } finally {
     button.disabled = false;
   }
@@ -7598,6 +7906,68 @@ async function runPluginSearch(plugin, query, list, status, button, panel) {
 
 function pluginKindLabel(kind) {
   return ({ track: "Трек", album: "Альбом", artist: "Исполнитель", playlist: "Плейлист" })[kind] || "";
+}
+
+function pluginImportButton(kind) {
+  return ({
+    track: "Трек в библиотеку",
+    album: "Альбом в библиотеку",
+    artist: "Артиста в библиотеку",
+    playlist: "Плейлист в библиотеку",
+  })[kind] || "В библиотеку";
+}
+
+function pluginSentLabel(kind) {
+  return ({
+    track: "Трек в библиотеке",
+    album: "Альбом в библиотеке",
+    artist: "Артист в библиотеке",
+    playlist: "Плейлист в библиотеке",
+  })[kind] || "В библиотеке";
+}
+
+function pluginSourceLabel(item) {
+  const kind = pluginKindLabel(item?.kind) || "Трек";
+  const title = String(item?.title || "").trim();
+  return title ? `${kind} · ${title}` : kind;
+}
+
+const PLUGIN_RESULT_GROUPS = [
+  ["artist", "Артисты"],
+  ["album", "Альбомы"],
+  ["track", "Треки"],
+  ["playlist", "Плейлисты"],
+];
+
+function renderPluginResults(list, plugin, items, status, panel) {
+  list.replaceChildren();
+  const used = new Set();
+  for (const [kind, label] of PLUGIN_RESULT_GROUPS) {
+    const group = items.filter((item) => (item.kind || "track") === kind);
+    if (!group.length) continue;
+    used.add(kind);
+    const head = document.createElement("li");
+    head.className = "import-result-kind";
+    head.textContent = label;
+    list.append(head);
+    for (const item of group) list.append(pluginResultRow(plugin, item, status, panel));
+  }
+  const rest = items.filter((item) => !used.has(item.kind || "track"));
+  for (const item of rest) list.append(pluginResultRow(plugin, item, status, panel));
+}
+
+function setImportMark(text, message) {
+  let mark = text.querySelector(".import-sent");
+  if (!message) {
+    mark?.remove();
+    return;
+  }
+  if (!mark) {
+    mark = document.createElement("span");
+    mark.className = "import-sent";
+    text.append(mark);
+  }
+  mark.textContent = message;
 }
 
 function pluginResultRow(plugin, item, status, panel) {
@@ -7626,23 +7996,44 @@ function pluginResultRow(plugin, item, status, panel) {
   const bits = [];
   const kind = pluginKindLabel(item.kind);
   if (kind) bits.push(kind);
-  if (item.artist) bits.push(item.artist);
+  if (item.artist && item.artist !== item.title) bits.push(item.artist);
+  if (item.album && item.album !== item.title) bits.push(item.album);
   if (Number.isFinite(item.duration)) bits.push(fmtTime(item.duration));
   meta.textContent = bits.join(" · ");
   text.append(title, meta);
   const button = document.createElement("button");
   button.type = "button";
   button.className = "btn";
-  button.textContent = "В библиотеку";
+  button.textContent = pluginImportButton(item.kind);
   button.addEventListener("click", () => {
+    const label = button.textContent;
     button.disabled = true;
-    importPluginURL(plugin.id, item.url, status, panel)
+    row.dataset.import = "running";
+    setImportMark(text, "Уходит в библиотеку…");
+    importPluginURL(plugin.id, item.url, status, panel, item)
+      .then((job) => {
+        if (!job) return;
+        if (job.status === "done") {
+          row.dataset.import = "done";
+          button.textContent = "В библиотеке";
+          setImportMark(text, pluginSentLabel(item.kind));
+          return;
+        }
+        row.dataset.import = job.status === "cancelled" ? "cancelled" : "error";
+        button.disabled = false;
+        button.textContent = label;
+        setImportMark(text, job.status === "cancelled" ? "Отменено" : "Не ушло в библиотеку");
+      })
       .catch((error) => {
+        row.dataset.import = "error";
+        button.disabled = false;
+        button.textContent = label;
+        setImportMark(text, "Не ушло в библиотеку");
         status.hidden = false;
+        status.classList.add("is-error");
         status.textContent = error.message || "Не получилось";
         toast(error.message);
-      })
-      .finally(() => { button.disabled = false; });
+      });
   });
   row.append(text, button);
   return row;
@@ -7656,9 +8047,10 @@ function pluginAddress(value) {
   return `${match[0].split(":")[0].toLowerCase()}://${tail}`;
 }
 
-async function importPluginURL(pluginId, url, status, panel) {
+async function importPluginURL(pluginId, url, status, panel, source) {
   status.hidden = false;
-  status.textContent = "Ставим в очередь…";
+  status.classList.remove("is-error");
+  status.textContent = source ? `${pluginSourceLabel(source)} · ставим в очередь…` : "Ставим в очередь…";
   if (panel) {
     panel.hidden = true;
     panel.replaceChildren();
@@ -7667,18 +8059,18 @@ async function importPluginURL(pluginId, url, status, panel) {
     method: "POST",
     body: JSON.stringify({ url }),
   });
-  await watchPluginJob(pluginId, job.id, status, panel);
+  return watchPluginJob(pluginId, job.id, status, panel, source);
 }
 
-async function watchPluginJob(pluginId, jobId, status, panel) {
+async function watchPluginJob(pluginId, jobId, status, panel, source) {
   const token = (pluginJobWatch[pluginId] || 0) + 1;
   pluginJobWatch[pluginId] = token;
   for (;;) {
-    if (pluginJobWatch[pluginId] !== token) return;
+    if (pluginJobWatch[pluginId] !== token) return null;
     const job = await api(`/api/plugin-jobs/${encodeURIComponent(jobId)}`);
-    if (pluginJobWatch[pluginId] !== token) return;
-    renderPluginImport(status, panel, job, jobId);
-    if (job.status === "done" || job.status === "error" || job.status === "cancelled") return;
+    if (pluginJobWatch[pluginId] !== token) return null;
+    renderPluginImport(status, panel, job, jobId, source);
+    if (job.status === "done" || job.status === "error" || job.status === "cancelled") return job;
     await new Promise((resolve) => setTimeout(resolve, 800));
   }
 }
@@ -7706,23 +8098,24 @@ function pluginImportItems(job) {
   ));
 }
 
-function pluginJobLabel(job) {
+function pluginJobLabel(job, source) {
   const progress = job.progress || {};
   const items = pluginImportItems(job);
-  let text = PLUGIN_JOB_NAMES[job.status] || "Скачиваем";
+  let text = source ? pluginSourceLabel(source) : "";
+  text = text ? `${text} · ${PLUGIN_JOB_NAMES[job.status] || "Скачиваем"}` : (PLUGIN_JOB_NAMES[job.status] || "Скачиваем");
   if (items.length > 1) {
     const finished = items.filter((item) => item.status === "done" || item.status === "error").length;
     const current = items.some((item) => item.status === "running") ? finished + 1 : finished;
     text += ` · ${Math.min(items.length, Math.max(current, 1))} из ${items.length}`;
-  } else if (progress.message) {
+  } else if (progress.message && !source) {
     text += ` · ${progress.message}`;
   }
   if (job.error) text += ` · ${job.error}`;
   return text;
 }
 
-function renderPluginImport(status, panel, job, jobId) {
-  status.textContent = pluginJobLabel(job);
+function renderPluginImport(status, panel, job, jobId, source) {
+  status.textContent = pluginJobLabel(job, source);
   if (!panel) {
     status.hidden = false;
     return;
@@ -8012,6 +8405,15 @@ function wire() {
     extra.classList.toggle("open", open);
     $("btn-np-more").setAttribute("aria-expanded", String(open));
   };
+  if ($("btn-list-loop")) {
+    $("btn-list-loop").onclick = () => setListLoop(!listLoop);
+  }
+  if ($("btn-track-loop")) {
+    $("btn-track-loop").onclick = () => setTrackLoop(!trackLoop);
+  }
+  if ($("btn-list-restart")) {
+    $("btn-list-restart").onclick = () => restartList();
+  }
   $("btn-skip").onclick = () => skipTrack().catch((e) => toast(e.message || String(e)));
   $("mini-skip").onclick = (e) => {
     e.stopPropagation();
@@ -8059,6 +8461,795 @@ function wire() {
   });
 }
 
+const RECAP_MONTHS = ["", "январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
+const RECAP_SHORT = ["", "янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+const RECAP_DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+const RECAP_DAYS_FULL = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
+const RECAP_PARTS = { morning: "Утро", afternoon: "День", evening: "Вечер", night: "Ночь" };
+const RECAP_MS = 5600;
+const RECAP_HOLD_MS = 320;
+let recapSlides = [];
+let recapIndex = 0;
+let recapHold = null;
+
+function recapClock(duration) {
+  if (!duration) return "0 мин";
+  const parts = [];
+  if (duration.days) parts.push(`${duration.days} д`);
+  if (duration.hours) parts.push(`${duration.hours} ч`);
+  if (duration.minutes || !parts.length) parts.push(`${duration.minutes} мин`);
+  return parts.join(" ");
+}
+
+function recapSpan(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const hours = Math.floor(sec / 3600);
+  const minutes = Math.floor((sec % 3600) / 60);
+  if (hours && minutes) return `${hours} ч ${minutes} мин`;
+  if (hours) return `${hours} ч`;
+  return `${minutes} мин`;
+}
+
+function recapDate(iso) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  if (!match) return iso || "";
+  const month = RECAP_MONTHS[Number(match[2])] || "";
+  return `${Number(match[3])} ${month}`.trim();
+}
+
+function recapArt(id, width = 640) {
+  return id ? `/api/artwork/${id}?w=${width}` : "";
+}
+
+const recapWarm = new Map();
+
+function warmRecapUrl(url) {
+  if (!url) return Promise.resolve();
+  if (recapWarm.has(url)) return recapWarm.get(url);
+  const done = new Promise((resolve) => {
+    const img = new Image();
+    img.decoding = "async";
+    img.onload = img.onerror = () => resolve();
+    img.src = url;
+  });
+  recapWarm.set(url, done);
+  return done;
+}
+
+function recapSlideUrls(slide) {
+  if (!slide) return [];
+  const urls = [];
+  if (slide.sharp) urls.push(recapArt(slide.sharp, 640));
+  else (slide.wash || []).forEach((id) => urls.push(recapArt(id, 256)));
+  (slide.ranks || []).forEach((row) => {
+    if (row.id) urls.push(recapArt(row.id, 96));
+  });
+  (slide.grid || []).forEach((item) => urls.push(recapArt(item.id, 256)));
+  (slide.fan || []).forEach((item) => urls.push(recapArt(item.id, 256)));
+  if (slide.shift) {
+    [slide.shift.from, slide.shift.to].forEach((pole) => {
+      if (pole?.track_id) urls.push(recapArt(pole.track_id, 256));
+    });
+  }
+  if (slide.artist) {
+    const photo = artistPhoto(slide.artist);
+    urls.push(photo ? thumbURL(photo, 640) : recapArt(slide.artistTrack, 640));
+  }
+  return [...new Set(urls.filter(Boolean))];
+}
+
+function recapCoverUrl(slides) {
+  for (const slide of slides || []) {
+    if (slide.sharp) return recapArt(slide.sharp, 96);
+    if (slide.artistTrack) return recapArt(slide.artistTrack, 96);
+    if (slide.wash?.[0]) return recapArt(slide.wash[0], 96);
+    if (slide.ranks?.[0]?.id) return recapArt(slide.ranks[0].id, 96);
+  }
+  return "";
+}
+
+function paintRecapRing(button, slides) {
+  const art = button?.querySelector(".recap-ring-art");
+  const src = recapCoverUrl(slides);
+  if (!art || !src) {
+    button?.classList.remove("has-art", "warming");
+    if (art) art.removeAttribute("src");
+    return;
+  }
+  button.classList.add("warming");
+  art.onload = () => button.classList.remove("warming");
+  art.onerror = () => {
+    button.classList.remove("has-art", "warming");
+    art.removeAttribute("src");
+  };
+  art.src = src;
+  button.classList.add("has-art");
+  warmRecapUrl(src);
+}
+
+function warmRecapSlides(slides) {
+  const list = slides || [];
+  const first = recapSlideUrls(list[0]);
+  first.forEach(warmRecapUrl);
+  const rest = [];
+  list.slice(1).forEach((slide, index) => {
+    recapSlideUrls(slide).forEach((url) => {
+      if (index < 2) warmRecapUrl(url);
+      else rest.push(url);
+    });
+  });
+  const pump = (offset = 0) => {
+    rest.slice(offset, offset + 6).forEach(warmRecapUrl);
+    if (offset + 6 < rest.length) {
+      const next = () => pump(offset + 6);
+      if (window.requestIdleCallback) requestIdleCallback(next, { timeout: 800 });
+      else setTimeout(next, 80);
+    }
+  };
+  if (rest.length) {
+    if (window.requestIdleCallback) requestIdleCallback(() => pump(0), { timeout: 400 });
+    else setTimeout(() => pump(0), 40);
+  }
+  return Promise.race([
+    Promise.all(first.map(warmRecapUrl)),
+    new Promise((resolve) => setTimeout(resolve, 700)),
+  ]);
+}
+
+function recapTrackForArtist(name, period) {
+  const key = artistKey(name);
+  if (!key) return 0;
+  const pools = [...(period.top_by_time || []), ...(period.top_tracks || []), ...(period.playlist || []), ...(period.discoveries || [])];
+  const hit = pools.find((row) => {
+    const artist = artistKey(row.artist);
+    return artist === key || artist.startsWith(`${key} `);
+  });
+  return hit?.track_id || 0;
+}
+
+function recapTastePole(pole) {
+  if (!pole) return "";
+  return [pole.artist, pole.genre].filter(Boolean).join(" · ");
+}
+
+function recapTasteWhen(pole, yearCard) {
+  if (pole?.label) return pole.label;
+  if (yearCard && pole?.month) return RECAP_MONTHS[pole.month] || "";
+  return "";
+}
+
+function recapTasteSlide(period, yearCard) {
+  const taste = period.taste;
+  if (!taste) return null;
+  const from = taste.from || {};
+  const to = taste.to || {};
+  const fromLine = recapTastePole(from);
+  const toLine = recapTastePole(to);
+  if (!fromLine && !toLine) return null;
+  const fromWhen = recapTasteWhen(from, yearCard);
+  const toWhen = recapTasteWhen(to, yearCard);
+  const movedArtist = to.artist && to.artist !== from.artist;
+  const movedGenre = to.genre && to.genre !== from.genre;
+  const title = taste.held
+    ? (to.artist || from.artist || "тот же вкус")
+    : (movedArtist ? to.artist : movedGenre ? to.genre : to.artist || to.genre || "вкус");
+  const fromBit = [fromWhen, fromLine].filter(Boolean).join(" · ");
+  const toBit = [toWhen, toLine].filter(Boolean).join(" · ");
+  const text = taste.held
+    ? (fromWhen && toWhen ? `${fromWhen} и ${toWhen} — ${toLine}` : toLine)
+    : `${fromBit} → ${toBit}`;
+  return {
+    kicker: yearCard ? "как менялся вкус" : "вкус за месяц",
+    title,
+    text,
+    sub: taste.held ? "артист и жанр не сдвинулись" : "",
+    shift: { from, to },
+    wash: [from.track_id, to.track_id].filter(Boolean),
+  };
+}
+
+function recapNoun(n, one, few, many) {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+  return many;
+}
+
+function recapPeriodSlides(period, kicker) {
+  const slides = [];
+  const yearCard = /^\d{4}$/.test(String(kicker));
+  const covers = (period.top_by_time || []).map((row) => row.track_id).filter(Boolean);
+  const wash = covers.slice(0, 4);
+  slides.push({
+    kicker,
+    title: recapClock(period.duration),
+    text: `${period.plays || 0} запусков · дослушано ${period.finishes || 0}`,
+    sub: `${period.active_days || 0} дн. · ${period.distinct_tracks || 0} треков · ${period.distinct_artists || 0} артистов`,
+    wash: wash.slice(0, 1),
+  });
+  if (period.opener?.track_id) {
+    slides.push({
+      kicker: yearCard ? "с этого начался год" : "с этого начался месяц",
+      title: period.opener.title || "трек",
+      text: period.opener.artist || "",
+      sharp: period.opener.track_id,
+    });
+  }
+  const artist = (period.top_artists || [])[0];
+  if (artist) {
+    const artistTrack = recapTrackForArtist(artist.artist, period);
+    slides.push({
+      kicker: yearCard ? "артист года" : "артист месяца",
+      title: artist.artist,
+      text: `${artist.count} запусков`,
+      artist: artist.artist,
+      artistTrack,
+      wash: artistTrack ? [artistTrack] : wash.slice(0, 1),
+    });
+  }
+  const genre = (period.top_genres || [])[0];
+  if (genre?.genre) {
+    const rest = (period.top_genres || []).slice(1, 3).map((row) => row.genre).filter(Boolean);
+    slides.push({
+      kicker: yearCard ? "жанр года" : "жанр месяца",
+      title: genre.genre,
+      text: rest.length ? `ещё ${rest.join(" · ")}` : `${genre.plays} запусков`,
+      wash: wash.slice(0, 1),
+    });
+  }
+  const hit = (period.top_tracks || [])[0];
+  if (hit?.track_id) {
+    slides.push({
+      kicker: yearCard ? "трек года" : "трек месяца",
+      title: hit.title || "трек",
+      text: `${hit.artist || ""} · ${hit.plays} ${recapNoun(hit.plays || 0, "запуск", "запуска", "запусков")}`.replace(/^ · /, ""),
+      sharp: hit.track_id,
+    });
+  }
+  const songs = (period.top_tracks || []).filter((row) => row.track_id).slice(0, 5);
+  if (songs.length >= 2) {
+    slides.push({
+      kicker: yearCard ? "топ песен" : "топ месяца",
+      title: "",
+      ranks: songs.map((row) => ({ id: row.track_id, label: row.title || "трек", detail: String(row.plays) })),
+      wash: songs.slice(0, 4).map((row) => row.track_id),
+    });
+  }
+  const artists = (period.top_artists || []).filter((row) => row.artist).slice(0, 5);
+  if (artists.length >= 2) {
+    slides.push({
+      kicker: yearCard ? "топ артистов" : "артисты месяца",
+      title: "",
+      ranks: artists.map((row) => ({
+        id: recapTrackForArtist(row.artist, period),
+        label: row.artist,
+        detail: String(row.count),
+      })),
+    });
+  }
+  if (period.rare?.artist) {
+    const catalog = period.rare.catalog_tracks || 0;
+    slides.push({
+      kicker: "редкий артист",
+      title: period.rare.artist,
+      text: `в библиотеке ${catalog} ${recapNoun(catalog, "трек", "трека", "треков")} · ${period.rare.plays || 0} ${recapNoun(period.rare.plays || 0, "запуск", "запуска", "запусков")}`,
+      artist: period.rare.artist,
+      artistTrack: period.rare.track_id,
+      wash: period.rare.track_id ? [period.rare.track_id] : wash.slice(0, 1),
+    });
+  }
+  const found = period.discoveries || [];
+  if (found.length === 1) {
+    slides.push({
+      kicker: yearCard ? "открытие года" : "открытие месяца",
+      title: found[0].artist || found[0].title || "трек",
+      text: found[0].title || "",
+      sharp: found[0].track_id,
+    });
+  } else if (found.length > 1) {
+    slides.push({
+      kicker: yearCard ? "открытия года" : "открытия месяца",
+      title: found[0].artist || "новые имена",
+      text: found.slice(1, 4).map((row) => row.artist).filter(Boolean).join(" · "),
+      grid: found.slice(0, 5).map((row) => ({ id: row.track_id })),
+      wash: found.slice(0, 4).map((row) => row.track_id),
+    });
+  }
+  const taste = recapTasteSlide(period, yearCard);
+  if (taste) slides.push(taste);
+  const track = (period.top_by_time || [])[0];
+  if (track) {
+    slides.push({
+      kicker: "дольше всего звучал",
+      title: track.title || "трек",
+      text: `${track.artist || ""} · ${recapSpan(track.listened_sec)}`.replace(/^ · /, ""),
+      sharp: track.track_id,
+    });
+  }
+  const more = (period.top_by_time || []).slice(1, 4).filter((row) => row.track_id);
+  if (more.length >= 2) {
+    slides.push({
+      kicker: "ещё звучали",
+      title: "",
+      fan: more.map((row) => ({ id: row.track_id, title: row.title || row.artist || "" })),
+      wash: more.map((row) => row.track_id),
+    });
+  }
+  const days = period.weekdays || [];
+  const peak = days.reduce((best, row) => (row.listened_sec > (best?.listened_sec || 0) ? row : best), null);
+  if (peak && peak.listened_sec > 0) {
+    const max = Math.max(...days.map((row) => row.listened_sec || 0), 1);
+    slides.push({
+      kicker: "по дням недели",
+      title: RECAP_DAYS_FULL[peak.weekday] || "день",
+      text: recapSpan(peak.listened_sec),
+      meters: days.map((row) => ({
+        label: RECAP_DAYS[row.weekday] || "",
+        width: Math.round(((row.listened_sec || 0) / max) * 100),
+      })),
+      wash: wash.slice(0, 1),
+    });
+  }
+  const parts = (period.dayparts || []).filter((row) => (row.listened_sec || 0) > 0);
+  if (parts.length) {
+    const top = [...parts].sort((a, b) => b.listened_sec - a.listened_sec)[0];
+    slides.push({
+      kicker: "часть суток · UTC",
+      title: RECAP_PARTS[top.daypart] || top.daypart,
+      text: recapSpan(top.listened_sec),
+      wash: wash.slice(0, 1),
+    });
+  }
+  if (period.busiest_day) {
+    slides.push({
+      kicker: "самый долгий день",
+      title: recapDate(period.busiest_day.date),
+      text: recapSpan(period.busiest_day.listened_sec),
+      wash: wash.slice(0, 1),
+    });
+  }
+  return slides;
+}
+
+function recapTail(year) {
+  const tail = [];
+  const months = (year.months || []).filter((row) => (row.listened_sec || 0) > 0);
+  if (months.length) {
+    const top = months.reduce((best, row) => (row.listened_sec > best.listened_sec ? row : best));
+    tail.push({
+      kicker: "самый музыкальный месяц",
+      title: RECAP_MONTHS[top.month] || "месяц",
+      text: recapSpan(top.listened_sec),
+    });
+  }
+  const list = year.playlist || [];
+  if (list.length) {
+    const trailer = list.slice(0, 10);
+    tail.push({
+      kicker: "плейлист",
+      title: `Мой ${year.year || ""}`.trim(),
+      text: `${list.length} ${recapNoun(list.length, "трек", "трека", "треков")} по числу запусков`,
+      sub: "Трейлер — первые десять",
+      scrollRanks: true,
+      ranks: list.map((row) => ({
+        id: row.track_id,
+        label: row.title || "трек",
+        detail: String(row.plays || ""),
+      })),
+      playlist: list,
+      trailer,
+      wash: trailer.slice(0, 4).map((row) => row.track_id),
+    });
+  }
+  return tail;
+}
+
+function monthRecapSlides(month) {
+  const name = RECAP_MONTHS[month?.month] || "месяц";
+  const rich = (month?.listened_sec || 0) > 0 || (month?.top_by_time || []).length > 0;
+  if (rich) return recapPeriodSlides(month, name);
+  return [{
+    kicker: name,
+    title: (month?.plays || 0) > 0 ? "Только старты" : "Пока тихо",
+    text: (month?.plays || 0) > 0
+      ? `${month.plays} запуска, дослушиваний ещё нет.`
+      : "В этом месяце запусков ещё нет.",
+  }];
+}
+
+function yearRecapSlides(year) {
+  const rich = (year?.plays || 0) > 0 || (year?.listened_sec || 0) > 0;
+  if (!rich) {
+    return [{
+      kicker: String(year?.year || "год"),
+      title: "Пока тихо",
+      text: "За этот год запусков ещё нет.",
+    }];
+  }
+  return recapPeriodSlides(year, String(year.year || "год")).concat(recapTail(year));
+}
+
+function recapDay(date) {
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+// Local and ?recap=test keep both rings visible. On the live server the
+// calendar windows below decide when they appear.
+function recapTestMode() {
+  try {
+    if (new URLSearchParams(location.search).get("recap") === "test") return true;
+  } catch (_) {}
+  const host = location.hostname;
+  return host === "127.0.0.1" || host === "localhost";
+}
+
+function recapMonthSeason(now) {
+  const prev = new Date(now.getFullYear(), now.getMonth() - 1, 15);
+  return {
+    kind: "month",
+    at: recapDay(prev),
+    key: `${prev.getFullYear()}-${prev.getMonth() + 1}`,
+  };
+}
+
+function recapYearSeason(now) {
+  const year = now.getMonth() === 0 && now.getDate() <= 10 ? now.getFullYear() - 1 : now.getFullYear();
+  return { kind: "year", at: `${year}-12-15`, key: `year-${year}` };
+}
+
+// Month recap is shown on local days 1–10 and covers the previous month.
+// Year recap is shown from 15 December through 10 January and covers that year.
+function recapSeasons(now) {
+  const day = now.getDate();
+  const seasons = [];
+  if (day >= 1 && day <= 10) seasons.push(recapMonthSeason(now));
+  if ((now.getMonth() === 11 && day >= 15) || (now.getMonth() === 0 && day <= 10)) {
+    seasons.push(recapYearSeason(now));
+  }
+  if (!recapTestMode()) return seasons;
+  if (!seasons.some((season) => season.kind === "month")) seasons.unshift(recapMonthSeason(now));
+  if (!seasons.some((season) => season.kind === "year")) seasons.push(recapYearSeason(now));
+  return seasons;
+}
+
+function recapImage(src, className) {
+  const img = document.createElement("img");
+  img.alt = "";
+  img.draggable = false;
+  img.decoding = "async";
+  if (className) img.className = className;
+  img.addEventListener("error", () => img.remove());
+  img.src = src;
+  return img;
+}
+
+function renderRecapArt(slide) {
+  const art = $("recap-art");
+  const card = art?.closest(".recap-story-card");
+  if (!art) return;
+  const ids = slide.sharp ? [slide.sharp] : (slide.wash || []).filter(Boolean);
+  const width = slide.sharp ? 640 : 256;
+  let urls = ids.map((id) => recapArt(id, width)).filter(Boolean);
+  if (!slide.sharp && urls.length === 3) urls = urls.concat(urls[0]);
+  art.replaceChildren();
+  art.className = "recap-art";
+  if (!urls.length) {
+    card?.classList.remove("has-art");
+    return;
+  }
+  if (slide.sharp) art.classList.add("sharp");
+  else if (urls.length > 1) art.classList.add("mosaic");
+  else art.classList.add("wash");
+  urls.forEach((src) => art.append(recapImage(src)));
+  card?.classList.add("has-art");
+}
+
+function renderRecapSlide() {
+  const slide = recapSlides[recapIndex];
+  const root = $("recap-slide");
+  const bars = $("recap-bars");
+  if (!slide || !root || !bars) return;
+  renderRecapArt(slide);
+  root.closest(".recap-story-card")?.classList.toggle("show-list", Boolean(slide.scrollRanks));
+  bars.replaceChildren();
+  recapSlides.forEach((_, index) => {
+    const bar = document.createElement("span");
+    bar.className = "recap-bar" + (index < recapIndex ? " done" : index === recapIndex ? " now" : "");
+    const fill = document.createElement("i");
+    if (index === recapIndex) {
+      fill.addEventListener("animationend", () => {
+        if (fill.isConnected && !$("recap-story")?.classList.contains("paused")) recapNext();
+      });
+    }
+    bar.append(fill);
+    bars.append(bar);
+  });
+  root.replaceChildren();
+  if (slide.artist) {
+    const photo = artistPhoto(slide.artist);
+    const src = photo ? thumbURL(photo, 640) : recapArt(slide.artistTrack);
+    if (src) root.append(recapImage(src, photo ? "recap-portrait round" : "recap-portrait"));
+  }
+  if (slide.grid?.length) {
+    const grid = document.createElement("div");
+    grid.className = "recap-grid";
+    slide.grid.forEach((item) => grid.append(recapImage(recapArt(item.id, 256))));
+    root.append(grid);
+  }
+  if (slide.ranks?.length) {
+    const list = document.createElement("ol");
+    list.className = "recap-ranks" + (slide.scrollRanks ? " full" : "");
+    slide.ranks.forEach((row) => {
+      const item = document.createElement("li");
+      const art = document.createElement("span");
+      art.className = "recap-rank-art";
+      if (row.id) art.append(recapImage(recapArt(row.id, 96)));
+      const name = document.createElement("span");
+      name.textContent = row.label || "";
+      const meta = document.createElement("small");
+      meta.textContent = row.detail || "";
+      item.append(art, name, meta);
+      list.append(item);
+    });
+    root.append(list);
+  }
+  if (slide.shift) {
+    const row = document.createElement("div");
+    row.className = "recap-shift";
+    [slide.shift.from, slide.shift.to].forEach((pole, index) => {
+      const figure = document.createElement("figure");
+      if (pole?.track_id) figure.append(recapImage(recapArt(pole.track_id, 256)));
+      const caption = document.createElement("figcaption");
+      const when = document.createElement("small");
+      when.textContent = recapTasteWhen(pole, true) || (index ? "потом" : "сначала");
+      const name = document.createElement("span");
+      name.textContent = pole?.artist || pole?.genre || "";
+      caption.append(when, name);
+      figure.append(caption);
+      row.append(figure);
+    });
+    root.append(row);
+  }
+  if (slide.fan?.length) {
+    const fan = document.createElement("div");
+    fan.className = "recap-fan";
+    slide.fan.forEach((item) => {
+      const figure = document.createElement("figure");
+      figure.append(recapImage(recapArt(item.id, 256)));
+      const caption = document.createElement("figcaption");
+      caption.textContent = item.title || "";
+      figure.append(caption);
+      fan.append(figure);
+    });
+    root.append(fan);
+  }
+  const kicker = document.createElement("p");
+  kicker.className = "recap-kicker";
+  kicker.id = "recap-kicker";
+  kicker.textContent = slide.kicker;
+  const title = document.createElement("h2");
+  title.textContent = slide.title || "";
+  const text = document.createElement("p");
+  text.textContent = slide.text || "";
+  root.append(kicker, title, text);
+  if (slide.sub) {
+    const sub = document.createElement("p");
+    sub.className = "recap-muted";
+    sub.textContent = slide.sub;
+    root.append(sub);
+  }
+  if (slide.meters) {
+    const list = document.createElement("div");
+    list.className = "recap-list";
+    slide.meters.forEach((meter) => {
+      const row = document.createElement("div");
+      row.className = "recap-meter";
+      const label = document.createElement("span");
+      label.textContent = meter.label;
+      const track = document.createElement("span");
+      const fill = document.createElement("i");
+      fill.style.width = `${meter.width}%`;
+      track.append(fill);
+      row.append(label, track);
+      list.append(row);
+    });
+    root.append(list);
+  }
+  renderRecapActions(slide);
+}
+
+function playRecapTrailer(tracks) {
+  const list = (tracks || []).map((row) => normalizeQueueTrack({
+    id: row.track_id,
+    title: row.title,
+    artist: row.artist,
+  })).filter(Boolean);
+  if (!list.length) return;
+  closeRecap();
+  fixedMode = true;
+  renderPlaylist(list, 0);
+  const queue = $("queue");
+  const listEl = $("playlist");
+  if (queue) queue.hidden = true;
+  if (listEl) listEl.hidden = false;
+  const label = $("mode-label");
+  if (label) label.textContent = "Играет подборка";
+  syncListChrome();
+  playLocalTrack(list[0]);
+  setView("player");
+}
+
+async function saveRecapPlaylist(name, tracks) {
+  const ids = (tracks || []).map((row) => row.track_id).filter(Boolean);
+  if (!ids.length) return;
+  const created = await api("/api/playlists", {
+    method: "POST",
+    body: JSON.stringify({ name, type: "manual" }),
+  });
+  await api(`/api/playlists/${created.id}/tracks`, {
+    method: "POST",
+    body: JSON.stringify({ track_ids: ids, source: "manual" }),
+  });
+  toast(`Плейлист «${name}» сохранён`);
+}
+
+function renderRecapActions(slide) {
+  const box = $("recap-actions");
+  const card = box?.closest(".recap-story-card");
+  if (!box) return;
+  box.replaceChildren();
+  card?.classList.remove("has-actions");
+  if (!slide?.trailer?.length) return;
+  card?.classList.add("has-actions");
+  const play = document.createElement("button");
+  play.type = "button";
+  play.className = "recap-action";
+  play.textContent = "Трейлер";
+  play.addEventListener("click", (event) => {
+    event.stopPropagation();
+    playRecapTrailer(slide.trailer);
+  });
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "recap-action quiet";
+  save.textContent = "Сохранить";
+  save.addEventListener("click", (event) => {
+    event.stopPropagation();
+    save.disabled = true;
+    saveRecapPlaylist(slide.title || "Мой год", slide.playlist)
+      .catch((err) => toast(err.message || "Не вышло"))
+      .finally(() => { save.disabled = false; });
+  });
+  box.append(play, save);
+}
+
+function recapNext() {
+  if (recapIndex >= recapSlides.length - 1) {
+    closeRecap();
+    return;
+  }
+  recapIndex += 1;
+  recapSlideUrls(recapSlides[recapIndex + 1]).forEach(warmRecapUrl);
+  renderRecapSlide();
+}
+
+function recapPrev() {
+  recapIndex = Math.max(0, recapIndex - 1);
+  renderRecapSlide();
+}
+
+async function openRecapFrom(button) {
+  const kind = button?.dataset.kind || "month";
+  recapSlides = recapPack[kind] || [];
+  const layer = $("recap-story");
+  if (!layer || !recapSlides.length) return;
+  recapIndex = 0;
+  recapSlideUrls(recapSlides[1]).forEach(warmRecapUrl);
+  await warmRecapSlides(recapSlides.slice(0, 3));
+  layer.hidden = false;
+  layer.classList.remove("paused");
+  button?.classList.add("seen");
+  const key = button?.dataset.key || "";
+  if (key) sessionStorage.setItem(`musik-recap-seen-${kind}`, key);
+  renderRecapSlide();
+}
+
+function closeRecap() {
+  clearTimeout(recapHold?.timer);
+  recapHold = null;
+  const layer = $("recap-story");
+  if (!layer) return;
+  layer.classList.remove("paused", "holding");
+  layer.hidden = true;
+  renderRecapActions(null);
+}
+
+function clearRecapHold(advance) {
+  if (!recapHold) return;
+  const held = performance.now() - recapHold.at;
+  const dir = recapHold.dir;
+  clearTimeout(recapHold.timer);
+  recapHold = null;
+  $("recap-story")?.classList.remove("paused", "holding");
+  if (advance && held < RECAP_HOLD_MS) {
+    if (dir > 0) recapNext();
+    else recapPrev();
+  }
+}
+
+function wireRecapHold(button, dir) {
+  if (!button) return;
+  button.addEventListener("pointerdown", (event) => {
+    if (event.button) return;
+    clearRecapHold(false);
+    const layer = $("recap-story");
+    layer?.classList.add("paused");
+    recapHold = {
+      dir,
+      at: performance.now(),
+      timer: setTimeout(() => layer?.classList.add("holding"), 160),
+    };
+    button.setPointerCapture?.(event.pointerId);
+  });
+  button.addEventListener("pointerup", () => clearRecapHold(true));
+  button.addEventListener("pointercancel", () => clearRecapHold(false));
+  button.addEventListener("contextmenu", (event) => event.preventDefault());
+}
+
+function wireRecap() {
+  $("btn-recap")?.addEventListener("click", (event) => openRecapFrom(event.currentTarget));
+  $("btn-recap-year")?.addEventListener("click", (event) => openRecapFrom(event.currentTarget));
+  $("recap-close")?.addEventListener("click", closeRecap);
+  wireRecapHold($("recap-next"), 1);
+  wireRecapHold($("recap-prev"), -1);
+  document.addEventListener("keydown", (event) => {
+    if ($("recap-story")?.hidden) return;
+    if (event.key === "Escape") closeRecap();
+    if (event.key === "ArrowRight") recapNext();
+    if (event.key === "ArrowLeft") recapPrev();
+  });
+}
+
+let recapPack = { month: [], year: [] };
+
+async function loadRecapRing(now = new Date()) {
+  const monthBtn = $("btn-recap");
+  const yearBtn = $("btn-recap-year");
+  if (!monthBtn && !yearBtn) return;
+  if (monthBtn) monthBtn.hidden = true;
+  if (yearBtn) yearBtn.hidden = true;
+  recapPack = { month: [], year: [] };
+  const seasons = recapSeasons(now);
+  if (!seasons.length) return;
+  const memories = {};
+  for (const at of new Set(seasons.map((season) => season.at))) {
+    memories[at] = await api(`/api/metrics/listening?at=${at}`);
+  }
+  seasons.forEach((season) => {
+    const memory = memories[season.at] || {};
+    const button = season.kind === "year" ? yearBtn : monthBtn;
+    const label = $(season.kind === "year" ? "recap-ring-year" : "recap-ring-mon");
+    if (!button || !label) return;
+    const period = season.kind === "year" ? memory.year || {} : memory.month || {};
+    label.textContent = season.kind === "year"
+      ? String(period.year || season.key.slice(5))
+      : (RECAP_SHORT[period.month] || "мес");
+    button.dataset.kind = season.kind;
+    button.dataset.key = season.key;
+    button.classList.toggle("seen", sessionStorage.getItem(`musik-recap-seen-${season.kind}`) === season.key);
+    button.setAttribute("aria-label", season.kind === "year"
+      ? `Итоги ${period.year || ""}`.trim()
+      : `Итоги ${RECAP_MONTHS[period.month] || "месяца"}`);
+    recapPack[season.kind] = season.kind === "year" ? yearRecapSlides(period) : monthRecapSlides(period);
+    paintRecapRing(button, recapPack[season.kind]);
+    warmRecapSlides(recapPack[season.kind]);
+    button.hidden = false;
+  });
+}
+
 async function bootApp() {
   if (!multiUser || account?.user?.roles?.includes("admin")) {
     startBackgroundJobsMonitor();
@@ -8068,13 +9259,17 @@ async function bootApp() {
     .then((p) => renderMaturity(p.maturity))
     .catch(console.error);
   loadMixes().catch(console.error);
-  loadArtistPhotos().finally(() => loadHomeCatalog().catch(console.error));
+  loadArtistPhotos().finally(() => {
+    loadRecapRing().catch(console.error);
+    loadHomeCatalog().catch(console.error);
+  });
   restorePlayback().catch(console.error);
 }
 
 wireAudio();
 wireSync();
 wire();
+wireRecap();
 
 $("login-form").onsubmit = (e) => {
   e.preventDefault();
