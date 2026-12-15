@@ -149,9 +149,14 @@ type GenreListen struct {
 }
 
 // MonthListen is listened time in one calendar month. Month is 1–12, UTC.
+// The track fields are the song started most often in that month.
 type MonthListen struct {
-	Month       int `json:"month"`
-	ListenedSec int `json:"listened_sec"`
+	Month       int    `json:"month"`
+	ListenedSec int    `json:"listened_sec"`
+	TrackID     int64  `json:"track_id,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Artist      string `json:"artist,omitempty"`
+	Plays       int    `json:"plays,omitempty"`
 }
 
 // TastePole is the top artist and genre in one slice of the window.
@@ -177,11 +182,11 @@ type TasteShift struct {
 // RareListen is an artist played in the window who has the smallest catalog,
 // other than the artist who was started the most.
 type RareListen struct {
-	Artist         string `json:"artist"`
-	Plays          int    `json:"plays"`
-	CatalogTracks  int    `json:"catalog_tracks"`
-	TrackID        int64  `json:"track_id,omitempty"`
-	Title          string `json:"title,omitempty"`
+	Artist        string `json:"artist"`
+	Plays         int    `json:"plays"`
+	CatalogTracks int    `json:"catalog_tracks"`
+	TrackID       int64  `json:"track_id,omitempty"`
+	Title         string `json:"title,omitempty"`
 }
 
 // PeriodListening is one closed calendar window of listening_history.
@@ -591,7 +596,82 @@ ORDER BY 1`, args...)
 	if months == nil {
 		months = []MonthListen{}
 	}
-	return months, err
+	if err != nil {
+		return months, err
+	}
+	hits, err := s.monthHits(start, end)
+	if err != nil {
+		return months, err
+	}
+	return mergeMonthHits(months, hits), nil
+}
+
+type monthHit struct {
+	Month   int
+	TrackID int64
+	Title   string
+	Artist  string
+	Plays   int
+}
+
+func (s *Store) monthHits(start, end string) ([]monthHit, error) {
+	where, args := listenWindow(s.ProfileID, start, end)
+	month := s.Dialect.MonthNumUTC("h.ts")
+	hits, err := QueryAll(s.DB, func(rows *sql.Rows, hit *monthHit) error {
+		return rows.Scan(&hit.Month, &hit.TrackID, &hit.Title, &hit.Artist, &hit.Plays)
+	}, `
+SELECT month, track_id, title, artist, plays FROM (
+  SELECT month, track_id, title, artist, plays,
+         ROW_NUMBER() OVER (PARTITION BY month ORDER BY plays DESC, track_id) AS n
+  FROM (
+    SELECT `+month+` AS month, h.track_id AS track_id,
+           COALESCE(t.title, '') AS title, COALESCE(t.artist, '') AS artist,
+           COUNT(*) AS plays
+    FROM listening_history h
+    JOIN tracks t ON t.id = h.track_id
+    WHERE `+where+` AND h.action = 'track_start'
+    GROUP BY 1, h.track_id, t.title, t.artist
+  ) counted
+) ranked
+WHERE n = 1
+ORDER BY month`, args...)
+	if hits == nil {
+		hits = []monthHit{}
+	}
+	return hits, err
+}
+
+func mergeMonthHits(months []MonthListen, hits []monthHit) []MonthListen {
+	byMonth := map[int]monthHit{}
+	for _, hit := range hits {
+		byMonth[hit.Month] = hit
+	}
+	seen := map[int]bool{}
+	for i := range months {
+		seen[months[i].Month] = true
+		hit, ok := byMonth[months[i].Month]
+		if !ok {
+			continue
+		}
+		months[i].TrackID = hit.TrackID
+		months[i].Title = hit.Title
+		months[i].Artist = hit.Artist
+		months[i].Plays = hit.Plays
+	}
+	for _, hit := range hits {
+		if seen[hit.Month] {
+			continue
+		}
+		months = append(months, MonthListen{
+			Month:   hit.Month,
+			TrackID: hit.TrackID,
+			Title:   hit.Title,
+			Artist:  hit.Artist,
+			Plays:   hit.Plays,
+		})
+	}
+	sort.Slice(months, func(i, j int) bool { return months[i].Month < months[j].Month })
+	return months
 }
 
 func (s *Store) tasteShift(start, end string, byMonth bool) (*TasteShift, error) {

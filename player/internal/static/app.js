@@ -8502,26 +8502,58 @@ function recapArt(id, width = 640) {
 }
 
 const recapWarm = new Map();
+const recapQueue = [];
+let recapBusy = 0;
 
-function warmRecapUrl(url) {
+function warmRecapUrl(url, urgent = false) {
   if (!url) return Promise.resolve();
-  if (recapWarm.has(url)) return recapWarm.get(url);
-  const done = new Promise((resolve) => {
+  const existing = recapWarm.get(url);
+  if (existing) {
+    if (urgent && existing.pending) {
+      const at = recapQueue.indexOf(existing);
+      if (at > 0) {
+        recapQueue.splice(at, 1);
+        recapQueue.unshift(existing);
+      }
+    }
+    return existing.promise;
+  }
+  let resolve;
+  const job = {
+    url,
+    pending: true,
+    promise: new Promise((done) => { resolve = done; }),
+    resolve,
+  };
+  recapWarm.set(url, job);
+  if (urgent) recapQueue.unshift(job);
+  else recapQueue.push(job);
+  pumpRecapQueue();
+  return job.promise;
+}
+
+function pumpRecapQueue() {
+  while (recapBusy < 2 && recapQueue.length) {
+    const job = recapQueue.shift();
+    if (!job?.pending) continue;
+    job.pending = false;
+    recapBusy += 1;
     const img = new Image();
-    img.decoding = "async";
-    img.onload = img.onerror = () => resolve();
-    img.src = url;
-  });
-  recapWarm.set(url, done);
-  return done;
+    img.onload = img.onerror = () => {
+      recapBusy -= 1;
+      job.resolve();
+      pumpRecapQueue();
+    };
+    img.src = job.url;
+  }
 }
 
 function recapSlideUrls(slide) {
   if (!slide) return [];
   const urls = [];
   if (slide.sharp) urls.push(recapArt(slide.sharp, 640));
-  else (slide.wash || []).forEach((id) => urls.push(recapArt(id, 256)));
-  (slide.ranks || []).forEach((row) => {
+  else (slide.wash || []).forEach((id, index, list) => urls.push(recapArt(id, list.length === 1 ? 640 : 256)));
+  (slide.ranks || []).slice(0, 6).forEach((row) => {
     if (row.id) urls.push(recapArt(row.id, 96));
   });
   (slide.grid || []).forEach((item) => urls.push(recapArt(item.id, 256)));
@@ -8568,30 +8600,12 @@ function paintRecapRing(button, slides) {
 }
 
 function warmRecapSlides(slides) {
-  const list = slides || [];
+  const list = (slides || []).slice(0, 2);
   const first = recapSlideUrls(list[0]);
-  first.forEach(warmRecapUrl);
-  const rest = [];
-  list.slice(1).forEach((slide, index) => {
-    recapSlideUrls(slide).forEach((url) => {
-      if (index < 2) warmRecapUrl(url);
-      else rest.push(url);
-    });
-  });
-  const pump = (offset = 0) => {
-    rest.slice(offset, offset + 6).forEach(warmRecapUrl);
-    if (offset + 6 < rest.length) {
-      const next = () => pump(offset + 6);
-      if (window.requestIdleCallback) requestIdleCallback(next, { timeout: 800 });
-      else setTimeout(next, 80);
-    }
-  };
-  if (rest.length) {
-    if (window.requestIdleCallback) requestIdleCallback(() => pump(0), { timeout: 400 });
-    else setTimeout(() => pump(0), 40);
-  }
+  first.forEach((url) => warmRecapUrl(url, true));
+  recapSlideUrls(list[1]).forEach((url) => warmRecapUrl(url, false));
   return Promise.race([
-    Promise.all(first.map(warmRecapUrl)),
+    Promise.all(first.map((url) => warmRecapUrl(url, true))),
     new Promise((resolve) => setTimeout(resolve, 700)),
   ]);
 }
@@ -8817,10 +8831,28 @@ function recapTail(year) {
   const months = (year.months || []).filter((row) => (row.listened_sec || 0) > 0);
   if (months.length) {
     const top = months.reduce((best, row) => (row.listened_sec > best.listened_sec ? row : best));
+    const hit = [top.title, top.artist].filter(Boolean).join(" · ");
     tail.push({
       kicker: "самый музыкальный месяц",
       title: RECAP_MONTHS[top.month] || "месяц",
-      text: recapSpan(top.listened_sec),
+      text: hit ? `${recapSpan(top.listened_sec)} · ${hit}` : recapSpan(top.listened_sec),
+      sharp: top.track_id || 0,
+      soundTitle: top.title || "",
+    });
+  }
+  const monthHits = (year.months || []).filter((row) => row.track_id);
+  if (monthHits.length >= 2) {
+    tail.push({
+      kicker: "песня месяца",
+      title: "",
+      text: "какая песня звучала чаще",
+      scrollRanks: monthHits.length > 5,
+      ranks: monthHits.map((row) => ({
+        id: row.track_id,
+        label: `${RECAP_MONTHS[row.month] || "месяц"} · ${row.title || "трек"}`,
+        detail: String(row.plays || ""),
+      })),
+      wash: monthHits.slice(0, 1).map((row) => row.track_id),
     });
   }
   const list = year.playlist || [];
@@ -8915,11 +8947,11 @@ function recapSeasons(now) {
   return seasons;
 }
 
-function recapImage(src, className) {
+function recapImage(src, className, lazy = false) {
   const img = document.createElement("img");
   img.alt = "";
   img.draggable = false;
-  img.decoding = "async";
+  if (lazy) img.loading = "lazy";
   if (className) img.className = className;
   img.addEventListener("error", () => img.remove());
   img.src = src;
@@ -8931,7 +8963,7 @@ function renderRecapArt(slide) {
   const card = art?.closest(".recap-story-card");
   if (!art) return;
   const ids = slide.sharp ? [slide.sharp] : (slide.wash || []).filter(Boolean);
-  const width = slide.sharp ? 640 : 256;
+  const width = ids.length === 1 ? 640 : 256;
   let urls = ids.map((id) => recapArt(id, width)).filter(Boolean);
   if (!slide.sharp && urls.length === 3) urls = urls.concat(urls[0]);
   art.replaceChildren();
@@ -8982,11 +9014,11 @@ function renderRecapSlide() {
   if (slide.ranks?.length) {
     const list = document.createElement("ol");
     list.className = "recap-ranks" + (slide.scrollRanks ? " full" : "");
-    slide.ranks.forEach((row) => {
+    slide.ranks.forEach((row, index) => {
       const item = document.createElement("li");
       const art = document.createElement("span");
       art.className = "recap-rank-art";
-      if (row.id) art.append(recapImage(recapArt(row.id, 96)));
+      if (row.id) art.append(recapImage(recapArt(row.id, 96), "", index >= 4));
       const name = document.createElement("span");
       name.textContent = row.label || "";
       const meta = document.createElement("small");
@@ -9026,6 +9058,10 @@ function renderRecapSlide() {
     });
     root.append(fan);
   }
+  const now = document.createElement("p");
+  now.className = "recap-now";
+  now.id = "recap-now";
+  now.hidden = true;
   const kicker = document.createElement("p");
   kicker.className = "recap-kicker";
   kicker.id = "recap-kicker";
@@ -9034,7 +9070,7 @@ function renderRecapSlide() {
   title.textContent = slide.title || "";
   const text = document.createElement("p");
   text.textContent = slide.text || "";
-  root.append(kicker, title, text);
+  root.append(now, kicker, title, text);
   if (slide.sub) {
     const sub = document.createElement("p");
     sub.className = "recap-muted";
@@ -9059,6 +9095,7 @@ function renderRecapSlide() {
     root.append(list);
   }
   renderRecapActions(slide);
+  renderRecapNow(slide);
 }
 
 function playRecapTrailer(tracks) {
@@ -9126,13 +9163,189 @@ function renderRecapActions(slide) {
   box.append(play, save);
 }
 
+const RECAP_SOUND_MS = 15000;
+let recapMainVolume = null;
+let recapSoundToken = 0;
+let recapSoundList = [];
+let recapSoundAt = -1;
+let recapSoundLabel = "";
+let recapSoundTimer = 0;
+let recapSoundLeft = 0;
+let recapSoundTick = 0;
+
+function recapAudioEl() {
+  return $("recap-audio");
+}
+
+function recapSoundMuted() {
+  return sessionStorage.getItem("musik-recap-mute") === "1";
+}
+
+function recapSoundId(slide, opening) {
+  if (!slide) return 0;
+  const featured = slide.sharp || slide.artistTrack || slide.shift?.to?.track_id || 0;
+  if (featured) return featured;
+  if (opening) return slide.wash?.[0] || 0;
+  return 0;
+}
+
+function recapSoundTitle(slide, id) {
+  if (!slide || !id) return "";
+  if (slide.soundTitle && slide.sharp === id) return slide.soundTitle;
+  if (slide.sharp === id || slide.artistTrack === id) return slide.title || "";
+  if (slide.shift?.to?.track_id === id) return slide.shift.to.title || slide.shift.to.artist || "";
+  const row = (slide.ranks || []).find((item) => item.id === id);
+  if (row) return row.label || "";
+  const fan = (slide.fan || []).find((item) => item.id === id);
+  if (fan) return fan.title || "";
+  return "";
+}
+
+function duckRecapMain() {
+  const main = $("audio");
+  if (!main || recapMainVolume != null) return;
+  recapMainVolume = main.volume;
+  if (!main.paused) main.volume = Math.min(main.volume, 0.12);
+}
+
+function restoreRecapMain() {
+  const main = $("audio");
+  if (main && recapMainVolume != null) main.volume = recapMainVolume;
+  recapMainVolume = null;
+}
+
+function recapSoundtrack(slides) {
+  const list = [];
+  const add = (id, label) => {
+    if (!id) return;
+    const prev = list.find((row) => row.id === id);
+    if (prev) {
+      if (!prev.label && label) prev.label = label;
+      return;
+    }
+    list.push({ id, label: label || "" });
+  };
+  (slides || []).forEach((slide) => {
+    const id = recapSoundId(slide, false);
+    if (id) add(id, recapSoundTitle(slide, id));
+  });
+  if (!list.length && slides?.[0]) add(recapSoundId(slides[0], true), "");
+  return list;
+}
+
+function stopRecapSound() {
+  recapSoundToken += 1;
+  clearTimeout(recapSoundTimer);
+  recapSoundTimer = 0;
+  recapSoundList = [];
+  recapSoundAt = -1;
+  recapSoundLabel = "";
+  recapSoundLeft = 0;
+  const audio = recapAudioEl();
+  if (!audio) return;
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.dataset.track = "";
+}
+
+function renderRecapNow() {
+  const now = $("recap-now");
+  if (!now) return;
+  now.hidden = recapSoundMuted() || !recapSoundLabel;
+  now.textContent = recapSoundLabel ? `звучит · ${recapSoundLabel}` : "";
+}
+
+function armRecapSound() {
+  clearTimeout(recapSoundTimer);
+  if (recapSoundMuted() || recapSoundAt < 0 || recapSoundAt >= recapSoundList.length - 1) return;
+  recapSoundTick = Date.now();
+  recapSoundTimer = setTimeout(() => playRecapSoundAt(recapSoundAt + 1), recapSoundLeft);
+}
+
+function pauseRecapSoundClock() {
+  if (!recapSoundTimer) return;
+  clearTimeout(recapSoundTimer);
+  recapSoundTimer = 0;
+  recapSoundLeft -= Date.now() - recapSoundTick;
+  if (recapSoundLeft < 0) recapSoundLeft = 0;
+}
+
+function resumeRecapSoundClock() {
+  if (recapSoundMuted() || recapSoundAt < 0) return;
+  const audio = recapAudioEl();
+  if (audio?.paused && audio.src) audio.play().catch(() => {});
+  if (recapSoundLeft <= 0) playRecapSoundAt(recapSoundAt + 1);
+  else armRecapSound();
+}
+
+function playRecapSoundAt(index) {
+  const audio = recapAudioEl();
+  const row = recapSoundList[index];
+  if (!audio || !row || recapSoundMuted()) return;
+  recapSoundAt = index;
+  recapSoundLabel = row.label || "";
+  recapSoundLeft = RECAP_SOUND_MS;
+  if (audio.dataset.track === String(row.id)) {
+    if (audio.paused) audio.play().catch(() => {});
+    armRecapSound();
+    renderRecapNow();
+    return;
+  }
+  const token = ++recapSoundToken;
+  audio.dataset.track = String(row.id);
+  audio.src = `/api/stream/${row.id}`;
+  audio.volume = 0;
+  audio.play().catch(() => {});
+  audio.onloadedmetadata = () => {
+    if (token !== recapSoundToken) return;
+    const dur = audio.duration;
+    if (Number.isFinite(dur) && dur > 45 && audio.currentTime < 1) {
+      try { audio.currentTime = Math.min(dur * 0.28, 48); } catch (_) {}
+    }
+  };
+  const rise = () => {
+    if (token !== recapSoundToken || recapSoundMuted()) return;
+    audio.volume = Math.min(0.85, (audio.volume || 0) + 0.14);
+    if (audio.volume < 0.85) requestAnimationFrame(rise);
+  };
+  requestAnimationFrame(rise);
+  armRecapSound();
+  renderRecapNow();
+}
+
+function startRecapSoundtrack(slides) {
+  recapSoundList = recapSoundtrack(slides);
+  recapSoundAt = -1;
+  playRecapSoundAt(0);
+}
+
+function toggleRecapMute() {
+  const mute = !recapSoundMuted();
+  sessionStorage.setItem("musik-recap-mute", mute ? "1" : "0");
+  const button = $("recap-mute");
+  if (button) {
+    button.textContent = mute ? "звук" : "тихо";
+    button.setAttribute("aria-pressed", mute ? "true" : "false");
+  }
+  if (mute) {
+    pauseRecapSoundClock();
+    recapAudioEl()?.pause();
+  } else if (recapSoundAt < 0) {
+    playRecapSoundAt(0);
+  } else {
+    resumeRecapSoundClock();
+  }
+  renderRecapNow();
+}
+
 function recapNext() {
   if (recapIndex >= recapSlides.length - 1) {
     closeRecap();
     return;
   }
   recapIndex += 1;
-  recapSlideUrls(recapSlides[recapIndex + 1]).forEach(warmRecapUrl);
+  recapSlideUrls(recapSlides[recapIndex]).forEach((url) => warmRecapUrl(url, true));
+  recapSlideUrls(recapSlides[recapIndex + 1]).forEach((url) => warmRecapUrl(url, true));
   renderRecapSlide();
 }
 
@@ -9147,8 +9360,10 @@ async function openRecapFrom(button) {
   const layer = $("recap-story");
   if (!layer || !recapSlides.length) return;
   recapIndex = 0;
-  recapSlideUrls(recapSlides[1]).forEach(warmRecapUrl);
-  await warmRecapSlides(recapSlides.slice(0, 3));
+  recapSlideUrls(recapSlides[0]).forEach((url) => warmRecapUrl(url, true));
+  duckRecapMain();
+  startRecapSoundtrack(recapSlides);
+  await warmRecapSlides(recapSlides.slice(0, 2));
   layer.hidden = false;
   layer.classList.remove("paused");
   button?.classList.add("seen");
@@ -9165,6 +9380,8 @@ function closeRecap() {
   layer.classList.remove("paused", "holding");
   layer.hidden = true;
   renderRecapActions(null);
+  stopRecapSound();
+  restoreRecapMain();
 }
 
 function clearRecapHold(advance) {
@@ -9174,6 +9391,7 @@ function clearRecapHold(advance) {
   clearTimeout(recapHold.timer);
   recapHold = null;
   $("recap-story")?.classList.remove("paused", "holding");
+  resumeRecapSoundClock();
   if (advance && held < RECAP_HOLD_MS) {
     if (dir > 0) recapNext();
     else recapPrev();
@@ -9187,6 +9405,8 @@ function wireRecapHold(button, dir) {
     clearRecapHold(false);
     const layer = $("recap-story");
     layer?.classList.add("paused");
+    recapAudioEl()?.pause();
+    pauseRecapSoundClock();
     recapHold = {
       dir,
       at: performance.now(),
@@ -9203,6 +9423,14 @@ function wireRecap() {
   $("btn-recap")?.addEventListener("click", (event) => openRecapFrom(event.currentTarget));
   $("btn-recap-year")?.addEventListener("click", (event) => openRecapFrom(event.currentTarget));
   $("recap-close")?.addEventListener("click", closeRecap);
+  $("recap-mute")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleRecapMute();
+  });
+  if ($("recap-mute") && recapSoundMuted()) {
+    $("recap-mute").textContent = "звук";
+    $("recap-mute").setAttribute("aria-pressed", "true");
+  }
   wireRecapHold($("recap-next"), 1);
   wireRecapHold($("recap-prev"), -1);
   document.addEventListener("keydown", (event) => {

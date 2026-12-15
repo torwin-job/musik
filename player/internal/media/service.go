@@ -4,6 +4,7 @@ package media
 import (
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/torwin-job/musik/player/internal/config"
 	"github.com/torwin-job/musik/player/internal/index"
@@ -21,6 +22,9 @@ type Service struct {
 	filesOf func(id int64) (trackFiles, bool)
 
 	warm *streamWarm
+
+	artMu    sync.Mutex
+	artLocks map[string]*sync.Mutex
 }
 
 // New creates a media service that reads paths from idx.

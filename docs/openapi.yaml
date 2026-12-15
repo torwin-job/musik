@@ -1269,7 +1269,7 @@ paths:
       summary: On this day, this month and this year of listening
       responses:
         '200':
-          description: on_this_day, month and year from listening_history. listened_sec is also split into duration days, hours, minutes and seconds. Month and year include active days, distinct tracks and artists, skips, tops by plays and by time, top genres, the first started track, a rare artist, artists first heard in the window, how the top artist and genre moved (year: first vs last month with plays; month: days 1–15 vs the rest), dayparts, weekdays and the busiest day. Month and year also include a playlist of up to 50 tracks ranked by starts. The year includes listened seconds by calendar month. Calendar bounds are UTC. Optional query at=YYYY-MM-DD selects that UTC day instead of today.
+          description: on_this_day, month and year from listening_history. listened_sec is also split into duration days, hours, minutes and seconds. Month and year include active days, distinct tracks and artists, skips, tops by plays and by time, top genres, the first started track, a rare artist, artists first heard in the window, how the top artist and genre moved (year: first vs last month with plays; month: days 1–15 vs the rest), dayparts, weekdays and the busiest day. Month and year also include a playlist of up to 50 tracks ranked by starts. The year includes listened seconds by calendar month and the track started most often in each of those months. Calendar bounds are UTC. Optional query at=YYYY-MM-DD selects that UTC day instead of today.
   /api/metrics/weekly:
     get:
       summary: Seven-day listening and recommendation outcomes

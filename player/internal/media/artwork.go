@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/image/draw"
 
@@ -129,9 +130,16 @@ func (s *Service) ensureArtworkThumbnail(key, srcPath string, maxWidth int) (str
 	if err != nil {
 		return "", err
 	}
-	if dstInfo, err := os.Stat(dst); err == nil && !dstInfo.ModTime().Before(srcInfo.ModTime()) {
+	if artworkFresh(dst, srcInfo) {
 		return dst, nil
 	}
+	unlock := s.lockArtwork(dst)
+	defer unlock()
+	if artworkFresh(dst, srcInfo) {
+		return dst, nil
+	}
+	release := acquireArtworkEncode()
+	defer release()
 
 	raw, err := os.ReadFile(srcPath)
 	if err != nil {
@@ -157,6 +165,11 @@ func (s *Service) ensureArtworkThumbnail(key, srcPath string, maxWidth int) (str
 	return dst, nil
 }
 
+func artworkFresh(dst string, srcInfo os.FileInfo) bool {
+	dstInfo, err := os.Stat(dst)
+	return err == nil && !dstInfo.ModTime().Before(srcInfo.ModTime())
+}
+
 func resizeMax(src image.Image, maxWidth int) image.Image {
 	bounds := src.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
@@ -179,6 +192,32 @@ func resizeMax(src image.Image, maxWidth int) image.Image {
 		}
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, newWidth, newHeight))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, bounds, draw.Over, nil)
+	// ApproxBiLinear is the cheap scaler. CatmullRom was decoding a full
+	// cover per size and made the first recap open wait on the CPU.
+	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, bounds, draw.Over, nil)
 	return dst
+}
+
+// artworkEncode caps how many covers are resized at once. Recap used to ask
+// for dozens of new thumbnails together and stall the one on screen.
+var artworkEncode = make(chan struct{}, 2)
+
+func acquireArtworkEncode() func() {
+	artworkEncode <- struct{}{}
+	return func() { <-artworkEncode }
+}
+
+func (s *Service) lockArtwork(key string) func() {
+	s.artMu.Lock()
+	if s.artLocks == nil {
+		s.artLocks = map[string]*sync.Mutex{}
+	}
+	mu := s.artLocks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.artLocks[key] = mu
+	}
+	s.artMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }

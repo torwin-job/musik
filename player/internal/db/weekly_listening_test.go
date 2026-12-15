@@ -219,7 +219,9 @@ SELECT 2, id FROM genres WHERE name = 'Jazz'`); err != nil {
 		t.Fatalf("year genres = %+v", mem.Year.TopGenres)
 	}
 	if len(mem.Year.Months) != 2 || mem.Year.Months[0].Month != 11 || mem.Year.Months[0].ListenedSec != 1000 ||
-		mem.Year.Months[1].Month != 12 || mem.Year.Months[1].ListenedSec != monthSec {
+		mem.Year.Months[0].TrackID != 1 || mem.Year.Months[0].Title != "Alpha" || mem.Year.Months[0].Plays != 1 ||
+		mem.Year.Months[1].Month != 12 || mem.Year.Months[1].ListenedSec != monthSec ||
+		mem.Year.Months[1].TrackID != 1 || mem.Year.Months[1].Plays != 1 {
 		t.Fatalf("year months = %+v", mem.Year.Months)
 	}
 	if len(mem.Year.Playlist) != 2 || mem.Year.Playlist[0].TrackID != 1 || mem.Year.Playlist[0].Plays != 2 || mem.Year.Playlist[1].TrackID != 2 {
