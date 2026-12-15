@@ -54,6 +54,11 @@ main, .rd-toolbar { max-width: 1440px; margin-inline: auto; min-width: 0; }
 .brand { display: flex; align-items: center; gap: 12px; font-size: 22px; letter-spacing: -.7px; font-weight: 600; }
 .brand img { border-radius: 15px; flex-shrink: 0; }
 .brand small { display: block; font: 400 11px/1.5 var(--font); letter-spacing: 0; color: var(--muted); margin-top: 4px; }
+.rd-recaps { display: none; align-items: center; gap: 8px; margin-top: 18px; }
+.rd-recaps:has(> .recap-ring:not([hidden])) { display: flex; }
+.rd-recaps-label { margin-right: 4px; color: var(--muted); font-size: 11px; }
+.rd-recaps .recap-ring { width: 44px; height: 44px; }
+.rd-recaps .recap-ring:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .tagline { margin: 20px 0 0 4px; font-size: 11px; white-space: normal; }
 .tabs { display: flex; flex-direction: column; overflow: visible; gap: 8px; flex: 1; }
 .tab { display: flex; align-items: center; gap: 16px; width: 100%; min-height: 52px; padding: 12px 20px; border: 0; border-radius: 28px; font-size: 14px; font-weight: 500; color: var(--muted); }
@@ -196,7 +201,9 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
   html[data-ui="rainedev"] { --rd-rail: 88px; }
   .brand img { width: 44px; height: 44px; }
   .brand > span, .top .tagline, .top .tab > span, .nav-foot { display: none; }
-  .brand-block { padding: 0; display: flex; justify-content: center; }
+  .brand-block { padding: 0; display: flex; flex-direction: column; align-items: center; }
+  .rd-recaps { flex-direction: column; gap: 8px; margin-top: 0; }
+  .rd-recaps-label { display: none; }
   .top { padding: 24px 10px; }
   .top .tab { justify-content: center; padding: 16px; border-radius: 20px; }
   .rd-toolbar { margin-bottom: 24px; }
@@ -207,7 +214,9 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
   html[data-ui="rainedev"] { --rd-rail: 0px; }
   .shell { margin: 0; padding: 18px 16px calc(184px + env(safe-area-inset-bottom)); }
   .top { position: static; width: auto; display: block; padding: 0; margin-bottom: 24px; }
-  .brand-block { display: block; }
+  .brand-block { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 8px; }
+  .brand-block .tagline { grid-column: 1 / -1; }
+  .rd-recaps { flex-direction: row; gap: 6px; margin-top: 0; }
   .brand { justify-content: flex-start; font-size: 21px; }
   .brand > span { display: block; }
   .brand small { font-size: 10px; }

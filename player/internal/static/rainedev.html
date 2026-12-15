@@ -33,9 +33,9 @@
   <title>musik · RaineDev</title>
   <link rel="stylesheet" href="/fonts.css?v=e54fa79d7a">
   <link rel="stylesheet" href="/themes/base.css">
-  <link rel="stylesheet" href="/style.css?v=yandex2">
+  <link rel="stylesheet" href="/style.css?v=yandex13">
   <script>try { var savedTheme=JSON.parse(localStorage.getItem("musik_theme")||"null"); if(savedTheme&&savedTheme.id&&savedTheme.id!=="ember"&&/^[a-z][a-z0-9-]{0,31}$/.test(savedTheme.id)) document.write('<link rel="stylesheet" href="/themes/'+savedTheme.id+'.css?v=retro5">'); } catch(e) {};</script>
-  <link rel="stylesheet" href="/rainedev.css?v=rainedev5">
+  <link rel="stylesheet" href="/rainedev.css?v=rainedev6">
 </head>
 <body>
   <div id="login-gate" class="login-gate" hidden>
@@ -53,7 +53,19 @@
 
   <div class="shell" id="app-shell">
     <header class="top">
-      <div class="brand-block"><div class="brand"><img src="/icons/rainedev.svg" width="44" height="44" alt=""><span>musik<small>твоя музыка, рядом</small></span></div><p class="tagline" id="maturity">твой локальный микс</p></div><nav class="tabs" aria-label="Разделы">
+      <div class="brand-block">
+        <div class="brand"><img src="/icons/rainedev.svg" width="44" height="44" alt=""><span>musik<small>твоя музыка, рядом</small></span></div>
+        <p class="tagline" id="maturity">твой локальный микс</p>
+        <div class="rd-recaps" aria-label="Итоги прослушивания">
+          <span class="rd-recaps-label">Итоги</span>
+          <button type="button" class="recap-ring" id="btn-recap" hidden aria-label="Итоги месяца">
+            <span class="recap-ring-core"><img class="recap-ring-art" alt=""><span class="recap-ring-label" id="recap-ring-mon">—</span></span>
+          </button>
+          <button type="button" class="recap-ring" id="btn-recap-year" hidden aria-label="Итоги года">
+            <span class="recap-ring-core"><img class="recap-ring-art" alt=""><span class="recap-ring-label" id="recap-ring-year">год</span></span>
+          </button>
+        </div>
+      </div><nav class="tabs" aria-label="Разделы">
         <button type="button" class="tab active" data-view="home" aria-current="page" aria-label="Главная"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z"></path></svg><span>Главная</span></button>
         <button type="button" class="tab" data-view="library" data-nav="collection" data-lib-default="tracks" aria-label="Библиотека"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v16M9 4v16M14 4v16M19 4l3 16"></path></svg><span>Библиотека</span></button>
         <button type="button" class="tab" data-view="library" data-nav="map" data-lib-default="map" aria-label="Карта"><svg class="rd-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="7" r="2"></circle><circle cx="18" cy="5" r="2"></circle><circle cx="14" cy="18" r="2"></circle><path d="m8 6.5 8-1M7 9l6 7"></path></svg><span>Карта</span></button>
@@ -304,6 +316,9 @@
             <div class="fav-extra">
               <button type="button" class="chip" id="btn-later" title="В «Потом»">в «Потом»</button>
               <button type="button" class="chip queue-open" id="btn-queue-open" hidden>Дальше в радио</button>
+              <button type="button" class="chip" id="btn-track-loop" hidden aria-pressed="false">повтор трека</button>
+              <button type="button" class="chip" id="btn-list-loop" hidden aria-pressed="false">повтор списка</button>
+              <button type="button" class="chip" id="btn-list-restart" hidden>с начала</button>
               <button type="button" class="chip" id="btn-radio-closer" hidden>ближе</button>
               <button type="button" class="chip" id="btn-radio-wider" hidden>шире</button>
               <button type="button" class="chip" id="btn-fav-artist">любимый артист</button>
@@ -799,8 +814,23 @@
       <button type="button" class="btn quiet" id="btn-pl-picker-cancel">Отмена</button>
     </div>
   </div>
+  <div id="recap-story" class="recap-story" hidden>
+    <div class="recap-story-card" role="dialog" aria-modal="true" aria-labelledby="recap-kicker">
+      <div class="recap-art" id="recap-art"></div>
+      <div class="recap-shade"></div>
+      <div class="recap-pause" aria-hidden="true"><span>❚❚</span></div>
+      <div class="recap-bars" id="recap-bars"></div>
+      <audio id="recap-audio" preload="none"></audio>
+      <button type="button" class="recap-mute" id="recap-mute" aria-pressed="false">тихо</button>
+      <button type="button" class="recap-close" id="recap-close">закрыть</button>
+      <button type="button" class="recap-hit recap-hit-prev" id="recap-prev" aria-label="Предыдущий кадр"></button>
+      <button type="button" class="recap-hit recap-hit-next" id="recap-next" aria-label="Следующий кадр"></button>
+      <div class="recap-slide" id="recap-slide"></div>
+      <div class="recap-actions" id="recap-actions"></div>
+    </div>
+  </div>
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
   <script src="/rainedev.js?v=rainedev3"></script>
-  <script src="/app.js?v=yandex2"></script>
+  <script src="/app.js?v=yandex13"></script>
 </body>
 </html>
