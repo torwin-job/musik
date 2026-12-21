@@ -2039,6 +2039,10 @@ button:focus-visible, input:focus-visible, summary:focus-visible, a:focus-visibl
 .device-token-section h2 { margin: 0 0 .35rem; font-size: 1.05rem; }
 .device-token-section .sub { max-width: 68ch; }
 .device-token-section select { min-width: 12rem; color: var(--fg); background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: .55rem .65rem; }
+.mcp-scopes { display: grid; gap: .35rem; margin: .6rem 0; padding: .6rem .75rem; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.mcp-scopes legend { padding: 0 .25rem; font-weight: 600; }
+.mcp-scopes label { display: flex; align-items: center; gap: .5rem; }
+.mcp-token-section code { word-break: break-all; }
 .device-token-secret { display: grid; gap: .45rem; margin: 1rem 0; padding: .85rem; border: 1px solid var(--accent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
 .device-token-secret p { margin: 0; }
 .device-token-secret input { width: 100%; min-width: 0; font-family: var(--font-mono, monospace); }

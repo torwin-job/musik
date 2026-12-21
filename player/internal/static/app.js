@@ -53,6 +53,30 @@ function deviceId() {
   return navigator.userAgentData?.platform || navigator.platform || "web";
 }
 
+// Stable per-browser id for MCP/remote control. Unlike syncTabId (one per page
+// load), this survives reloads and identifies the device in /api/devices.
+function persistentDeviceId() {
+  let id = localStorage.getItem("musik_device_id");
+  if (!id) {
+    id = "web-" + randomId();
+    localStorage.setItem("musik_device_id", id);
+  }
+  return id;
+}
+
+function browserDeviceName() {
+  const platform = navigator.userAgentData?.platform || navigator.platform || "Web";
+  const ua = navigator.userAgent || "";
+  let browser = "";
+  if (ua.includes("YaBrowser")) browser = "Яндекс Браузер";
+  else if (ua.includes("Edg/")) browser = "Edge";
+  else if (ua.includes("Firefox/")) browser = "Firefox";
+  else if (ua.includes("Chrome/")) browser = "Chrome";
+  else if (ua.includes("Safari/")) browser = "Safari";
+  const name = [browser, platform].filter(Boolean).join(" · ") || "Браузер";
+  return name.slice(0, 100);
+}
+
 // localStorage, not sessionStorage: the session must survive closing the tab.
 let sessionId = localStorage.getItem("musik_session") || null;
 let current = null;
@@ -124,6 +148,7 @@ function renderAccount(me) {
   $("login-tagline").textContent = !multiUser ? "Введи пароль, чтобы открыть библиотеку"
     : invitation ? "Придумай имя и пароль (от 8 символов)" : "Войди по имени и паролю";
   $("account-box").hidden = !account;
+  if ($("mcp-box")) $("mcp-box").hidden = !(account || (!multiUser && me.ok));
   $("profile-switch-wrap").hidden = !account;
   const admin = !!account?.user?.roles?.includes("admin");
   $("invitation-box").hidden = !admin;
@@ -243,6 +268,71 @@ async function refreshDeviceTokens() {
     const empty = document.createElement("p");
     empty.className = "sub";
     empty.textContent = "Пока нет выданных токенов.";
+    list.append(empty);
+  }
+}
+
+let mcpEndpoint = "/mcp";
+const MCP_SCOPE_LABELS = {
+  read: "чтение",
+  control: "управление плеером",
+  edit: "плейлисты и избранное",
+  plugins: "плагины: поиск, импорт и задания",
+};
+
+function mcpTokenRow(token) {
+  const scopes = (token.scopes || []).map((s) => MCP_SCOPE_LABELS[s] || s).join(", ") || "—";
+  const profile = token.profile_name && multiUser ? `\nПрофиль: ${token.profile_name}` : "";
+  const row = adminRow(token.name || "MCP-токен", `Права: ${scopes}${profile}\nСоздан: ${deviceDate(token.created_at)}\nПоследнее использование: ${deviceDate(token.last_used_at)}\nДействует до: ${deviceDate(token.expires_at)}${token.revoked_at ? `\nОтозван: ${deviceDate(token.revoked_at)}` : ""}`);
+  row.classList.add("device-token-row");
+  if (!token.revoked_at) {
+    const revoke = document.createElement("button");
+    revoke.className = "btn danger";
+    revoke.type = "button";
+    revoke.textContent = "Отозвать";
+    revoke.onclick = async () => {
+      if (!confirm(`Отозвать MCP-токен «${token.name}»?`)) return;
+      revoke.disabled = true;
+      try {
+        await api(`/api/mcp/tokens/${encodeURIComponent(token.id)}`, { method: "DELETE" });
+        await refreshMCPTokens();
+      } catch (error) {
+        toast(error.message || String(error));
+      } finally {
+        revoke.disabled = false;
+      }
+    };
+    row.append(revoke);
+  }
+  return row;
+}
+
+function showMCPTokenSecret(secret) {
+  $("mcp-token-secret").value = secret;
+  $("mcp-token-created").hidden = false;
+  $("mcp-token-created").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+async function refreshMCPTokens() {
+  const box = $("mcp-box");
+  const list = $("mcp-token-list");
+  if (!box || !list || !authReady) return;
+  let data;
+  try {
+    data = await api("/api/mcp/tokens");
+  } catch (_) {
+    return;
+  }
+  box.hidden = false;
+  mcpEndpoint = data.endpoint || "/mcp";
+  const endpoint = $("mcp-endpoint");
+  if (endpoint) endpoint.textContent = /^https?:\/\//.test(mcpEndpoint) ? mcpEndpoint : `${location.origin}${mcpEndpoint}`;
+  list.replaceChildren();
+  for (const token of data.tokens || []) list.append(mcpTokenRow(token));
+  if (!list.childElementCount) {
+    const empty = document.createElement("p");
+    empty.className = "sub";
+    empty.textContent = "Пока нет MCP-токенов.";
     list.append(empty);
   }
 }
@@ -393,6 +483,7 @@ async function doLogin(password) {
 }
 
 async function doLogout() {
+  stopDeviceControl();
   await api("/api/auth/logout", { method: "POST", body: "{}" });
   setSession(null);
   $("audio")?.pause();
@@ -5432,7 +5523,7 @@ function syncStamp(st) {
 // writes are heartbeats the server accepts only while this tab still owns it.
 function pushPlaybackState({ playing, keepalive = false, claim = false } = {}) {
   const audio = $("audio");
-  if (!syncOwner || !current?.id) return;
+  if (!syncOwner || !current?.id) return Promise.resolve(null);
   lastSyncWrite = Date.now();
   const body = JSON.stringify({
     session_id: sessionId || "",
@@ -5441,18 +5532,21 @@ function pushPlaybackState({ playing, keepalive = false, claim = false } = {}) {
     listened_sec: listenedAccum,
     playing: typeof playing === "boolean" ? playing : !audio.paused,
     client_id: syncTabId,
+    device_id: persistentDeviceId(),
     claim,
   });
-  fetch("/api/playback/state", {
+  return fetch("/api/playback/state", {
     method: "PUT",
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
+    // Multi-user routes reject writes without the session CSRF header; this
+    // direct fetch bypasses api(), so include it explicitly like other writes.
+    headers: { "Content-Type": "application/json", ...csrfHeaders() },
     body,
     keepalive,
   })
     .then((r) => (r.ok ? r.json() : null))
     .then((d) => {
-      if (!d?.state) return;
+      if (!d?.state) return null;
       if (d.ok) {
         const at = syncStamp(d.state);
         if (at > lastSyncSeen) lastSyncSeen = at;
@@ -5461,8 +5555,9 @@ function pushPlaybackState({ playing, keepalive = false, claim = false } = {}) {
         lastSyncSeen = syncStamp(d.state);
         yieldPlayback(d.state).catch(() => {});
       }
+      return d;
     })
-    .catch(() => {});
+    .catch(() => null);
 }
 
 // Another device owns playback now: stop here (ownership first, so the pause
@@ -5611,6 +5706,199 @@ function wireSync() {
   window.addEventListener("focus", () => pollPlaybackState().catch(() => {}));
   // Closing the tab stops the music: save the position as paused.
   window.addEventListener("pagehide", () => pushPlaybackState({ playing: false, keepalive: true }));
+}
+
+// ---- MCP / remote device control ----
+// Every open tab registers this browser as a controllable device and long-polls
+// the command queue. The MCP backend creates/updates the session and sends
+// play_session/pause/resume/seek/next/previous/volume; this tab executes the
+// command on the real <audio> element and acknowledges it.
+const DEVICE_CAPABILITIES = ["play_session", "pause", "resume", "seek", "next", "previous", "volume"];
+let deviceControlWanted = false;
+let deviceControlRunning = false;
+const seenDeviceCommands = new Map();
+
+function deviceCommandError(code) {
+  const err = new Error(code);
+  err.code = code;
+  return err;
+}
+
+function deviceSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function registerBrowserDevice() {
+  await api("/api/devices/register", {
+    method: "POST",
+    body: JSON.stringify({
+      device_id: persistentDeviceId(),
+      name: browserDeviceName(),
+      kind: "web",
+      controllable: true,
+      capabilities: DEVICE_CAPABILITIES,
+    }),
+  });
+}
+
+function stopDeviceControl() {
+  deviceControlWanted = false;
+}
+
+function startDeviceControl() {
+  if (!$("audio")) return;
+  deviceControlWanted = true;
+  if (deviceControlRunning) return;
+  deviceControlRunning = true;
+  runDeviceControlLoop()
+    .catch((e) => console.warn("device control", e))
+    .finally(() => {
+      deviceControlRunning = false;
+      if (deviceControlWanted) setTimeout(() => { if (deviceControlWanted) startDeviceControl(); }, 3000);
+    });
+}
+
+async function runDeviceControlLoop() {
+  while (deviceControlWanted) {
+    try {
+      await registerBrowserDevice();
+      break;
+    } catch (e) {
+      if (String(e?.message || e) === "unauthorized") { deviceControlWanted = false; return; }
+      await deviceSleep(3000);
+    }
+  }
+  while (deviceControlWanted) {
+    let data;
+    try {
+      data = await api(`/api/devices/${encodeURIComponent(persistentDeviceId())}/commands?wait=25`);
+    } catch (e) {
+      if (String(e?.message || e) === "unauthorized") { deviceControlWanted = false; return; }
+      await deviceSleep(3000);
+      continue;
+    }
+    for (const cmd of data?.commands || []) {
+      if (!deviceControlWanted) break;
+      await handleDeviceCommand(cmd);
+    }
+  }
+}
+
+async function handleDeviceCommand(cmd) {
+  const id = String(cmd?.id || "");
+  if (!id) return;
+  if (seenDeviceCommands.has(id)) {
+    await ackDeviceCommand(id, seenDeviceCommands.get(id)).catch(() => {});
+    return;
+  }
+  let ack;
+  try {
+    ack = await executeDeviceCommand(cmd);
+  } catch (e) {
+    ack = { ok: false, error: (e && e.code) ? e.code : String(e?.message || e) };
+  }
+  if (seenDeviceCommands.size > 100) {
+    seenDeviceCommands.delete(seenDeviceCommands.keys().next().value);
+  }
+  seenDeviceCommands.set(id, ack);
+  try {
+    await ackDeviceCommand(id, ack);
+  } catch (e) {
+    console.warn("device command ack failed", e);
+  }
+}
+
+async function ackDeviceCommand(id, ack) {
+  await api(`/api/devices/${encodeURIComponent(persistentDeviceId())}/commands/${encodeURIComponent(id)}/ack`, {
+    method: "POST",
+    body: JSON.stringify({ ok: !!ack.ok, error: ack.error || "", result: ack.result || null }),
+  });
+}
+
+async function executeDeviceCommand(cmd) {
+  const payload = cmd?.payload && typeof cmd.payload === "object" ? cmd.payload : {};
+  const audio = $("audio");
+  if (!audio) throw deviceCommandError("no_audio");
+  switch (cmd.action) {
+    case "play_session": {
+      if (!payload.session_id) throw deviceCommandError("bad_payload");
+      const now = await api(`/api/now?session_id=${encodeURIComponent(payload.session_id)}`);
+      const wasSame = Number(current?.id) === Number(now?.current?.id) && !!audio.src;
+      applyPlayPayload(now, { autoplay: false });
+      setView("player");
+      if (payload.autoplay === false) {
+        syncOwner = true;
+        await pushPlaybackState({ playing: false, claim: true });
+        return { ok: true, result: { session_id: payload.session_id, track_id: current?.id || 0, playing: false } };
+      }
+      try {
+        await audio.play();
+      } catch (_) {
+        setPlayIcon(false);
+        throw deviceCommandError("autoplay_blocked");
+      }
+      setPlayIcon(true);
+      syncOwner = true;
+      await pushPlaybackState({ playing: true, claim: true });
+      if (!wasSame && current?.id) {
+        postEvent("track_start", { track_id: current.id, impression_id: current?.impression_id }).catch(() => {});
+      }
+      toast(`MCP: ${current?.title || "воспроизведение"}`);
+      return { ok: true, result: { session_id: payload.session_id, track_id: current?.id || 0, playing: true, position_sec: audio.currentTime || 0 } };
+    }
+    case "pause": {
+      audio.pause();
+      setPlayIcon(false);
+      await pushPlaybackState({ playing: false });
+      return { ok: true, result: { playing: false, track_id: current?.id || 0, position_sec: audio.currentTime || 0 } };
+    }
+    case "resume": {
+      if (!audio.src || !current?.id) throw deviceCommandError("nothing_playing");
+      try {
+        await audio.play();
+      } catch (_) {
+        throw deviceCommandError("autoplay_blocked");
+      }
+      setPlayIcon(true);
+      syncOwner = true;
+      await pushPlaybackState({ playing: true, claim: true });
+      return { ok: true, result: { playing: true, track_id: current.id, position_sec: audio.currentTime || 0 } };
+    }
+    case "seek": {
+      if (!audio.src || !current?.id) throw deviceCommandError("nothing_playing");
+      let pos = Number(payload.position_sec);
+      if (!Number.isFinite(pos) || pos < 0) pos = 0;
+      if (Number.isFinite(audio.duration) && audio.duration > 0) pos = Math.min(pos, audio.duration);
+      audio.currentTime = pos;
+      lastPos = pos;
+      if (audio.duration && Number.isFinite(audio.duration)) {
+        setSeekPct((pos / audio.duration) * 100);
+        const seek = $("seek");
+        if (seek) seek.value = Math.round((pos / audio.duration) * 1000);
+        $("time-cur").textContent = fmtTime(pos);
+      }
+      await pushPlaybackState({ playing: !audio.paused });
+      return { ok: true, result: { position_sec: pos, track_id: current.id } };
+    }
+    case "next": {
+      if (!sessionId || !current?.id) throw deviceCommandError("nothing_playing");
+      await skipTrack();
+      return { ok: true, result: { track_id: current?.id || 0 } };
+    }
+    case "previous": {
+      if (!sessionId || !current?.id) throw deviceCommandError("nothing_playing");
+      await backTrack();
+      return { ok: true, result: { track_id: current?.id || 0 } };
+    }
+    case "volume": {
+      let level = Number(payload.level);
+      if (!Number.isFinite(level)) level = 0;
+      setVolume(level);
+      return { ok: true, result: { volume: Number($("audio")?.volume ?? level) } };
+    }
+    default:
+      throw deviceCommandError("unknown_action");
+  }
 }
 
 function wireAudio() {
@@ -9492,6 +9780,8 @@ async function bootApp() {
     loadHomeCatalog().catch(console.error);
   });
   restorePlayback().catch(console.error);
+  refreshMCPTokens().catch(console.error);
+  startDeviceControl();
 }
 
 wireAudio();
@@ -9571,6 +9861,39 @@ $("device-token-dismiss").onclick = () => {
   $("device-token-qr").replaceChildren();
   $("device-token-created").hidden = true;
 };
+if ($("mcp-token-form")) $("mcp-token-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const scopes = [...document.querySelectorAll('input[name="mcp-scope"]:checked')].map((el) => el.value);
+  if (!scopes.length) {
+    toast("Выбери хотя бы одно право токена");
+    return;
+  }
+  const days = Number($("mcp-token-days").value) || 90;
+  try {
+    const result = await api("/api/mcp/tokens", {
+      method: "POST",
+      body: JSON.stringify({ name: $("mcp-token-name").value, scopes, expires_in_days: days }),
+    });
+    $("mcp-token-name").value = "";
+    showMCPTokenSecret(result.secret);
+    await refreshMCPTokens();
+  } catch (error) {
+    toast(error.message || String(error));
+  }
+};
+if ($("mcp-token-copy")) $("mcp-token-copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("mcp-token-secret").value);
+    toast("MCP-токен скопирован");
+  } catch (_) {
+    $("mcp-token-secret").select();
+    toast("Выдели токен и скопируй его вручную");
+  }
+};
+if ($("mcp-token-dismiss")) $("mcp-token-dismiss").onclick = () => {
+  $("mcp-token-secret").value = "";
+  $("mcp-token-created").hidden = true;
+};
 $("invitation-form").onsubmit = async (event) => {
   event.preventDefault();
   try { const invite = await api("/api/admin/invitations", { method: "POST", body: JSON.stringify({ email: $("invitation-email").value, ttl_hours: Number($("invitation-hours").value) }) }); $("invitation-url").value = invite.url; $("invitation-result").hidden = false; }
@@ -9584,6 +9907,9 @@ window.addEventListener("focus", async () => {
     await refreshDeviceTokens();
   }
   catch (_) {}
+});
+window.addEventListener("focus", () => {
+  if (authReady) refreshMCPTokens().catch(() => {});
 });
 
 ensureAuth()

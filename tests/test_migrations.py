@@ -39,6 +39,12 @@ def test_fresh_migration_is_idempotent(tmp_path) -> None:
             "result_json", "error", "error_code", "downstream_job_id",
             "created_at", "updated_at",
         }
+        for table in ("mcp_tokens", "playback_devices", "device_commands"):
+            assert table in {
+                row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+        playback_state = {row[1] for row in conn.execute("PRAGMA table_info(playback_state)")}
+        assert "device_id" in playback_state
         assert conn.execute(
             "SELECT value FROM installation_state WHERE key='active_admin_guard'"
         ).fetchone() == ("1",)

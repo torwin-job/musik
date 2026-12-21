@@ -671,6 +671,40 @@
               <div id="device-token-list" class="admin-list" aria-live="polite"></div>
             </section>
           </div>
+          <div class="panel" id="mcp-box" hidden>
+            <header class="panel-head">
+              <h3>MCP</h3>
+              <p>Подключение агента (Claude, Cursor и др.) к musik. Токен привязан к текущему профилю; полный секрет показывается один раз.</p>
+            </header>
+            <section class="profile-block device-token-section mcp-token-section" aria-labelledby="mcp-token-title">
+              <h4 id="mcp-token-title">Токены MCP</h4>
+              <p class="sub">Endpoint: <code id="mcp-endpoint">/mcp</code>. В MCP-клиенте передай заголовок <code>Authorization: Bearer &lt;токен&gt;</code>.</p>
+              <form id="mcp-token-form">
+                <label>Имя токена <input id="mcp-token-name" maxlength="128" autocomplete="off" placeholder="Claude Desktop" required /></label>
+                <label>Срок, дней <input id="mcp-token-days" type="number" min="1" max="365" value="90" required /></label>
+                <fieldset class="mcp-scopes">
+                  <legend>Права</legend>
+                  <label><input type="checkbox" name="mcp-scope" value="read" checked /> читать библиотеку, миксы и рекомендации</label>
+                  <label><input type="checkbox" name="mcp-scope" value="control" checked /> управлять воспроизведением на устройствах</label>
+                  <label><input type="checkbox" name="mcp-scope" value="edit" checked /> создавать и менять плейлисты, избранное</label>
+                  <label><input type="checkbox" name="mcp-scope" value="plugins" checked /> плагины: поиск, импорт и задания</label>
+                </fieldset>
+                <div class="profile-actions">
+                  <button class="btn" type="submit">Создать токен</button>
+                </div>
+              </form>
+              <div class="device-token-secret" id="mcp-token-created" hidden>
+                <strong>Скопируй токен сейчас</strong>
+                <p>Полный секрет больше не будет показан.</p>
+                <input id="mcp-token-secret" type="text" readonly autocomplete="off" spellcheck="false" aria-label="Новый MCP-токен" />
+                <div class="device-token-actions profile-actions">
+                  <button class="btn" type="button" id="mcp-token-copy">Скопировать</button>
+                  <button class="btn" type="button" id="mcp-token-dismiss">Готово</button>
+                </div>
+              </div>
+              <div id="mcp-token-list" class="admin-list" aria-live="polite"></div>
+            </section>
+          </div>
           <div class="panel" id="invitation-box" hidden>
             <header class="panel-head">
               <h3>Приглашения</h3>

@@ -779,6 +779,68 @@ def _plugin_jobs(conn: sqlite3.Connection) -> None:
     )
 
 
+def _mcp_and_devices(conn: sqlite3.Connection) -> None:
+    # User-issued MCP tokens, controllable playback devices and the command
+    # queue that lets the MCP backend start/pause music on a connected device.
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS mcp_tokens (
+            id           TEXT PRIMARY KEY,
+            secret_hash  TEXT NOT NULL UNIQUE,
+            user_id      TEXT REFERENCES users(id) ON DELETE CASCADE,
+            profile_id   TEXT NOT NULL REFERENCES profiles(id),
+            name         TEXT NOT NULL,
+            scopes       TEXT NOT NULL,
+            created_at   TEXT NOT NULL,
+            last_used_at TEXT,
+            expires_at   TEXT NOT NULL,
+            revoked_at   TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_mcp_tokens_profile
+            ON mcp_tokens(profile_id, revoked_at, expires_at);
+        CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user
+            ON mcp_tokens(user_id, revoked_at, expires_at);
+
+        CREATE TABLE IF NOT EXISTS playback_devices (
+            profile_id        TEXT NOT NULL REFERENCES profiles(id),
+            device_id         TEXT NOT NULL,
+            name              TEXT NOT NULL,
+            kind              TEXT NOT NULL DEFAULT 'web',
+            controllable      INTEGER NOT NULL DEFAULT 1 CHECK (controllable IN (0, 1)),
+            capabilities_json TEXT NOT NULL DEFAULT '[]',
+            created_at        TEXT NOT NULL,
+            last_seen_at      TEXT NOT NULL,
+            PRIMARY KEY (profile_id, device_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_playback_devices_seen
+            ON playback_devices(profile_id, last_seen_at);
+
+        CREATE TABLE IF NOT EXISTS device_commands (
+            id           TEXT PRIMARY KEY,
+            profile_id   TEXT NOT NULL REFERENCES profiles(id),
+            device_id    TEXT NOT NULL,
+            action       TEXT NOT NULL,
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            status       TEXT NOT NULL DEFAULT 'queued',
+            attempts     INTEGER NOT NULL DEFAULT 0,
+            created_at   TEXT NOT NULL,
+            delivered_at TEXT,
+            acked_at     TEXT,
+            expires_at   TEXT NOT NULL,
+            error        TEXT,
+            result_json  TEXT,
+            FOREIGN KEY (profile_id, device_id)
+                REFERENCES playback_devices(profile_id, device_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_device_commands_poll
+            ON device_commands(profile_id, device_id, status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_device_commands_expires
+            ON device_commands(expires_at);
+        """
+    )
+    _add_column(conn, "playback_state", "device_id TEXT NOT NULL DEFAULT ''")
+
+
 MIGRATIONS = (
     Migration(1, "baseline", _baseline),
     Migration(2, "future_data_foundation", _future_data_foundation),
@@ -795,6 +857,7 @@ MIGRATIONS = (
     Migration(13, "device_tokens_and_admin_guard", _device_tokens),
     Migration(14, "local_passwords", _local_passwords),
     Migration(15, "plugin_jobs", _plugin_jobs),
+    Migration(16, "mcp_and_devices", _mcp_and_devices),
 )
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1].version
 

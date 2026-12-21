@@ -85,6 +85,14 @@ var apiRoutes = []routeDescriptor{
 	{"POST", "/api/account/device-tokens", scopeUser, (*Server).handleDeviceTokenCreate},
 	{"DELETE", "/api/account/device-tokens/{id}", scopeUser, (*Server).handleDeviceTokenRevoke},
 	{"POST", "/api/account/device-tokens/{id}/replace", scopeUser, (*Server).handleDeviceTokenReplace},
+	{"GET", "/api/mcp/tokens", scopeUser, (*Server).handleMCPTokensList},
+	{"POST", "/api/mcp/tokens", scopeUser, (*Server).handleMCPTokenCreate},
+	{"DELETE", "/api/mcp/tokens/{id}", scopeUser, (*Server).handleMCPTokenRevoke},
+	{"POST", "/api/devices/register", scopeProfile, (*Server).handleDeviceRegister},
+	{"GET", "/api/devices", scopeProfile, (*Server).handleDevicesList},
+	{"DELETE", "/api/devices/{device_id}", scopeProfile, (*Server).handleDeviceRemove},
+	{"GET", "/api/devices/{device_id}/commands", scopeProfile, (*Server).handleDeviceCommandsPoll},
+	{"POST", "/api/devices/{device_id}/commands/{id}/ack", scopeProfile, (*Server).handleDeviceCommandAck},
 	{"POST", "/api/admin/invitations", scopeAdmin, (*Server).handleInvitationCreate},
 	{"GET", "/api/admin/invitations", scopeAdmin, (*Server).handleInvitations},
 	{"GET", "/api/admin/invitations/{id}", scopeAdmin, (*Server).handleInvitations},
@@ -232,6 +240,9 @@ func singleUserOpen(r *http.Request) bool {
 	if r.Method == http.MethodPost && r.URL.Path == "/api/reload" {
 		return true
 	}
+	if r.URL.Path == "/mcp" {
+		return true
+	}
 	route, ok := matchRoute(r)
 	return ok && route.scope == scopePublic
 }
@@ -350,6 +361,7 @@ func (s *Server) Handler() http.Handler {
 			route.handler(server, w, r)
 		})
 	}
+	mux.Handle("/mcp", s.mcpHandler())
 	mux.Handle("/", s.staticHandler())
 	var h http.Handler = mux
 	if s.Cfg.MultiUser {
