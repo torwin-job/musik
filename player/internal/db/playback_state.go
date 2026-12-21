@@ -16,6 +16,7 @@ type PlaybackState struct {
 	ListenedSec float64 `json:"listened_sec"`
 	Playing     bool    `json:"playing"`
 	ClientID    string  `json:"client_id"`
+	DeviceID    string  `json:"device_id,omitempty"`
 	UpdatedAt   string  `json:"updated_at"`
 }
 
@@ -23,10 +24,10 @@ func (s *Store) LoadPlaybackState() (PlaybackState, bool, error) {
 	var st PlaybackState
 	var playing int
 	err := s.DB.QueryRow(`
-SELECT session_id, track_id, position_sec, listened_sec, playing, client_id, updated_at
+SELECT session_id, track_id, position_sec, listened_sec, playing, client_id, device_id, updated_at
 FROM playback_state WHERE profile_id = ? AND owner_scope = 'local'`, s.ProfileID).Scan(
 		&st.SessionID, &st.TrackID, &st.PositionSec, &st.ListenedSec,
-		&playing, &st.ClientID, &st.UpdatedAt,
+		&playing, &st.ClientID, &st.DeviceID, &st.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PlaybackState{}, false, nil
@@ -54,15 +55,15 @@ func (s *Store) SavePlaybackState(st PlaybackState, claim bool) (saved PlaybackS
 	}
 	res, err := s.DB.Exec(`
 INSERT INTO playback_state(
-  profile_id, owner_scope, session_id, track_id, position_sec, listened_sec, playing, client_id, updated_at
-) VALUES (?,'local',?,?,?,?,?,?,?)
+  profile_id, owner_scope, session_id, track_id, position_sec, listened_sec, playing, client_id, device_id, updated_at
+) VALUES (?,'local',?,?,?,?,?,?,?,?)
 ON CONFLICT(profile_id, owner_scope) DO UPDATE SET
   session_id = excluded.session_id, track_id = excluded.track_id,
   position_sec = excluded.position_sec, listened_sec = excluded.listened_sec,
   playing = excluded.playing, client_id = excluded.client_id,
-  updated_at = excluded.updated_at
+  device_id = excluded.device_id, updated_at = excluded.updated_at
 WHERE ? = 1 OR playback_state.client_id = excluded.client_id`,
-		s.ProfileID, st.SessionID, st.TrackID, st.PositionSec, st.ListenedSec, playing, st.ClientID, st.UpdatedAt,
+		s.ProfileID, st.SessionID, st.TrackID, st.PositionSec, st.ListenedSec, playing, st.ClientID, st.DeviceID, st.UpdatedAt,
 		claimed,
 	)
 	if err != nil {

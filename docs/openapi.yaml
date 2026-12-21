@@ -2320,3 +2320,63 @@ paths:
           description: Single-user server without MUSIK_API_TOKEN
         '429':
           description: Too many attempts
+
+  /api/mcp/tokens:
+    get:
+      summary: List user-issued MCP tokens for this account/profile without secrets
+      responses:
+        '200':
+          description: Tokens and MCP endpoint URL
+    post:
+      summary: Issue an MCP bearer token (secret shown once)
+      responses:
+        '200':
+          description: Token metadata and secret
+        '400':
+          description: Invalid name, scopes or expiry
+  /api/mcp/tokens/{id}:
+    delete:
+      summary: Revoke an MCP token
+      responses:
+        '200':
+          description: Revoked
+        '404':
+          description: Token not found
+  /api/devices:
+    get:
+      summary: List playback devices of the profile with online status and active playback state
+      responses:
+        '200':
+          description: Devices
+  /api/devices/register:
+    post:
+      summary: Register or heartbeat a controllable playback device
+      responses:
+        '200':
+          description: Registered device
+        '400':
+          description: Invalid device
+  /api/devices/{device_id}:
+    delete:
+      summary: Remove a playback device and its pending commands
+      responses:
+        '200':
+          description: Removed
+        '404':
+          description: Device not found
+  /api/devices/{device_id}/commands:
+    get:
+      summary: Long-poll up to 25 seconds for commands queued for the device
+      responses:
+        '200':
+          description: Commands or empty list
+        '404':
+          description: Device not found
+  /api/devices/{device_id}/commands/{id}/ack:
+    post:
+      summary: Acknowledge execution of a device command
+      responses:
+        '200':
+          description: Acknowledged
+        '404':
+          description: Command not found

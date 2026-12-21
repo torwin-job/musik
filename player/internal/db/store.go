@@ -22,8 +22,8 @@ type Store struct {
 	ReadOnly  bool
 }
 
-const SupportedSchemaVersion = 15
-const SupportedSchemaRevision = "musik_15"
+const SupportedSchemaVersion = 16
+const SupportedSchemaRevision = "musik_16"
 
 func mondayZeroWeekday(day time.Weekday) int { return (int(day) + 6) % 7 }
 

@@ -53,6 +53,14 @@ JSON, кроме стрима, обложек, фото и `POST /api/library/up
 | DELETE | `/api/account/device-tokens/{id}` | отозвать свой токен |
 | POST | `/api/account/device-tokens/{id}/replace` | отозвать и выпустить новый секрет на тот же профиль |
 
+| GET | `/api/mcp/tokens` | свои MCP-токены без секретов + `endpoint` |
+| POST | `/api/mcp/tokens` | `{name, scopes?, expires_in_days?}` — секрет `musik_mcp_…` показывается один раз |
+| DELETE | `/api/mcp/tokens/{id}` | отозвать свой MCP-токен |
+
+MCP-сервер: `POST /mcp` (Streamable HTTP, stateless JSON) с `Authorization: Bearer <MCP-токен>`.
+Cookie, общий API-токен и device-токены там не принимаются. Инструменты, scopes
+(`read`, `control`, `edit`, `plugins`) и контракт устройств — в [MCP.md](MCP.md).
+
 ## profile
 
 ### Каталог и файлы
@@ -102,9 +110,19 @@ JSON, кроме стрима, обложек, фото и `POST /api/library/up
 | POST | `/api/session/back` | предыдущий трек списка или радио |
 | GET | `/api/now` | current, queue, имя, режим. `?session_id=` |
 | POST | `/api/play` | фиксированный список: `{track_id \| track_ids \| artist \| album, start_index?, start_track_id?, name?}` |
-| GET | `/api/playback/state` | где остановились: сессия, трек, позиция |
+| GET | `/api/playback/state` | где остановились: сессия, трек, позиция, устройство (`device_id`) |
 | PUT | `/api/playback/state` | записать позицию с устройства, которое сейчас играет |
 | POST | `/api/events` | события прослушивания |
+
+### Устройства и MCP-управление
+
+| Метод | Путь | Что делает |
+|-------|------|------------|
+| POST | `/api/devices/register` | регистрация/обновление устройства и heartbeat (`device_id`, `name`, `kind`, `capabilities`) |
+| GET | `/api/devices` | устройства профиля, `online`, активное устройство и `playback` |
+| DELETE | `/api/devices/{device_id}` | удалить устройство и его команды |
+| GET | `/api/devices/{device_id}/commands?wait=25` | long-poll очереди команд (до 25 с) |
+| POST | `/api/devices/{device_id}/commands/{id}/ack` | `{ok, error?, result?}` — подтверждение выполнения команды |
 
 `POST /api/radio/start` зовёт тот же `Start("radio", seed)`, не второй движок. Поля:
 
