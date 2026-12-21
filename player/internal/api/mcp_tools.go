@@ -890,6 +890,29 @@ type mcpCreatePlaylistInput struct {
 }
 
 func (s *Server) registerMCPEditTools(srv *mcp.Server, auth db.MCPAuth) {
+	if auth.Admin {
+		addMCPTool(srv, s, auth, string(db.MCPScopeEdit), &mcp.Tool{
+			Name:        "library_rescan",
+			Description: "Запустить обновление библиотеки: скан файлов, эмбеддинги и пересборку рекомендаций/миксов. Возвращает job_id задания.",
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)},
+		}, func(ctx context.Context, bound *Server, auth db.MCPAuth, _ mcpEmptyInput) (any, string, error) {
+			data, err := bound.mcpInvoke(ctx, auth, http.MethodPost, "/api/library/rescan", nil, nil, map[string]any{})
+			if err != nil {
+				return nil, "", err
+			}
+			text := "Обновление библиотеки поставлено в очередь."
+			if m := asMap(data); m != nil {
+				id := mapInt64(m, "job_id")
+				if id == 0 {
+					id = mapInt64(m, "id")
+				}
+				if id > 0 {
+					text = fmt.Sprintf("Обновление библиотеки поставлено в очередь: задание #%d.", id)
+				}
+			}
+			return data, text, nil
+		})
+	}
 	addMCPTool(srv, s, auth, string(db.MCPScopeEdit), &mcp.Tool{
 		Name:        "create_playlist",
 		Description: "Создать плейлист: пустой/из track_ids, из избранного, «потом», рекомендаций, похожих или текущей очереди; также умеет умный плейлист по rule_json.",

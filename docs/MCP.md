@@ -223,6 +223,7 @@ register → long-poll → ack и вызывать существующие со
 | `remove_favorite` | те же поля | убрать из избранного |
 | `add_to_later` | `track_id` | в «потом» |
 | `remove_from_later` | `track_id` | из «потом» |
+| `library_rescan` | — | запустить обновление библиотеки (скан, эмбеддинги, рекомендации); в multi-user только администратор; возвращает `job_id` |
 
 ### Плагины (`plugins`, plugin protocol v1)
 

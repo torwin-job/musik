@@ -195,6 +195,21 @@ func TestMCPTokenLifecycleAndAuth(t *testing.T) {
 	if names["play"] {
 		t.Fatalf("plugins-only token got control tool: %v", names)
 	}
+	_, editSecret := issueMCPToken(t, server, "Editor", []string{"read", "edit"})
+	listBody, code = mcpJSONRPC(t, server, editSecret, "tools/list", map[string]any{})
+	if code != http.StatusOK {
+		t.Fatalf("edit tools/list status=%d body=%v", code, listBody)
+	}
+	listResult, _ = listBody["result"].(map[string]any)
+	tools, _ = listResult["tools"].([]any)
+	names = map[string]bool{}
+	for _, raw := range tools {
+		tool, _ := raw.(map[string]any)
+		names[tool["name"].(string)] = true
+	}
+	if !names["create_playlist"] || !names["library_rescan"] {
+		t.Fatalf("edit token missing edit/rescan tools: %v", names)
+	}
 }
 
 func TestMCPSearchAndDevicePlaybackFlow(t *testing.T) {
@@ -335,6 +350,16 @@ func TestMCPSearchAndDevicePlaybackFlow(t *testing.T) {
 	}
 	if tracks, _ := structured["tracks"].([]any); len(tracks) != 2 {
 		t.Fatalf("create_playlist tracks=%v", structured["tracks"])
+	}
+	res = mcpCallTool(t, server, secret, "library_rescan", map[string]any{})
+	if res["isError"] == true {
+		t.Fatalf("library_rescan error: %v", mcpResultText(t, res))
+	}
+	structured, _ = res["structuredContent"].(map[string]any)
+	jobID, _ := structured["job_id"].(float64)
+	id, _ := structured["id"].(float64)
+	if structured == nil || (jobID == 0 && id == 0) {
+		t.Fatalf("library_rescan result=%v", structured)
 	}
 
 	// Device command payload is exposed as JSON in playback state when the
