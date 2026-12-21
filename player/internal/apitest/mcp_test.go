@@ -361,6 +361,16 @@ func TestMCPSearchAndDevicePlaybackFlow(t *testing.T) {
 	if structured == nil || (jobID == 0 && id == 0) {
 		t.Fatalf("library_rescan result=%v", structured)
 	}
+	// A second call reuses the pending job instead of stacking duplicates.
+	res = mcpCallTool(t, server, secret, "library_rescan", map[string]any{})
+	if res["isError"] == true {
+		t.Fatalf("second library_rescan error: %v", mcpResultText(t, res))
+	}
+	again, _ := res["structuredContent"].(map[string]any)
+	againID, _ := again["job_id"].(float64)
+	if again["existing"] != true || againID != jobID {
+		t.Fatalf("second library_rescan result=%v, want existing job %v", again, jobID)
+	}
 
 	// Device command payload is exposed as JSON in playback state when the
 	// browser writes its own device_id.
