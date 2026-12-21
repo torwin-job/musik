@@ -896,6 +896,28 @@ func (s *Server) registerMCPEditTools(srv *mcp.Server, auth db.MCPAuth) {
 			Description: "Запустить обновление библиотеки: скан файлов, эмбеддинги и пересборку рекомендаций/миксов. Возвращает job_id задания.",
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)},
 		}, func(ctx context.Context, bound *Server, auth db.MCPAuth, _ mcpEmptyInput) (any, string, error) {
+			// Reuse an already pending/running rescan instead of stacking duplicates.
+			if existing, err := bound.mcpInvoke(ctx, auth, http.MethodGet, "/api/jobs", nil, url.Values{"limit": {"50"}}, nil); err == nil {
+				if m := asMap(existing); m != nil {
+					for _, raw := range asList(m["jobs"]) {
+						job := asMap(raw)
+						if mapString(job, "kind") != "full_rescan" {
+							continue
+						}
+						status := mapString(job, "status")
+						if status != "pending" && status != "running" {
+							continue
+						}
+						id := mapInt64(job, "id")
+						out := map[string]any{"ok": true, "id": id, "job_id": id, "status": status, "existing": true}
+						text := fmt.Sprintf("Обновление библиотеки уже %s: задание #%d.", status, id)
+						if status == "running" {
+							text = fmt.Sprintf("Обновление библиотеки уже выполняется: задание #%d.", id)
+						}
+						return out, text, nil
+					}
+				}
+			}
 			data, err := bound.mcpInvoke(ctx, auth, http.MethodPost, "/api/library/rescan", nil, nil, map[string]any{})
 			if err != nil {
 				return nil, "", err

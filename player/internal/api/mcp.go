@@ -252,6 +252,13 @@ func asMap(v any) map[string]any {
 	return nil
 }
 
+func asList(v any) []any {
+	if list, ok := v.([]any); ok {
+		return list
+	}
+	return nil
+}
+
 func mapString(m map[string]any, key string) string {
 	if m == nil {
 		return ""
